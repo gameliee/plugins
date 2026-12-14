@@ -9,8 +9,9 @@ workspace. The plugin never sends email and never writes to any remote service.
 | --- | --- |
 | `read_rows` | Returns up to 5,000 rows from an `.xlsx` or UTF-8 `.csv`. A formula cell comes back as `{"formula": "SUM(C2:C4)"}`, with `"value"` (the result stored in the file, which `write_xlsx` and Excel both save) when the file has one; nothing is calculated. A date cell comes back as `YYYY-MM-DD` text (with a time, `YYYY-MM-DDThh:mm:ss`; a time alone, `hh:mm:ss`). For `.xlsx` it also returns `sheets`, the worksheet names in workbook order, with `hidden: true` on hidden ones. |
 | `write_xlsx` | Creates a new `.xlsx` with 1 to 20 sheets, each `{name, rows, formats?}`. Text stays text, even if it starts with `=`. A first row of text becomes a dark, frozen heading row; numbers get thousands separators and columns fit their contents. Cells can be formulas and columns can have formats (see below). |
-| `fill_docx` | Replaces `{{name}}` placeholders in a `.docx` and saves a new file. A line break (`\n`) in a value becomes a line break in Word; other control characters are refused. |
-| `docx_fields` | Read-only. Lists the `{{placeholders}}` of a `.docx` template, so the agent knows which values to ask for: `fields` (outside the item row) and, when a table row holds item placeholders, `item_fields`. Names appear once, in the order first seen in the body, then headers and footers. It refuses the same broken templates `fill_docx` refuses. |
+| `fill_docx` | Replaces `{{name}}` placeholders in a `.docx` and saves a new file (see Placeholder names below). A line break (`\n`) in a value becomes a line break in Word; other control characters are refused. |
+| `read_docx` | Read-only. Returns the text of a `.docx` as `parts` of `{part, text}`: the body, then each header and footer (empty ones left out). One line per paragraph, a line break as `\n`, a tab as `\t`, each table row as one line with its cells joined by ` | `, and `{{placeholders}}` as written even when Word split them across runs. No formatting, pictures, footnotes or comments. Text is cut at 200,000 characters, with `"truncated": true`. Use it to see where a template's fields sit and to check a filled file. |
+| `docx_fields` | Read-only. Takes the template `path` and lists the `{{placeholders}}` of a `.docx` template, so the agent knows which values to ask for: `fields` (outside the item row) and, when a table row holds item placeholders, `item_fields`. Names appear once, in the order first seen in the body, then headers and footers. It refuses the same broken templates `fill_docx` refuses. |
 | `quotation` | Takes a customer name and 1 to 50 items (SKU and quantity), finds each exact SKU in a price list, fills a `.docx` template with one table row per item and writes a draft reply (`.txt`) from a reply template (`.txt`). |
 
 `read_rows` reads the first visible worksheet unless you name a `sheet`. Chart
@@ -51,6 +52,27 @@ customer name, the items and those paths. If the email is unclear about a SKU or
 a quantity, it asks you instead of guessing. You get `quotation.docx` and
 `reply.txt`. Open both and check the customer, SKUs, quantities and the amounts
 before tax. Nothing is sent. Prices are only ever read from the price list.
+
+### Placeholder names
+
+A placeholder is `{{`, a name and `}}`, written as people type it. A name is one
+or more letters or digits (letters from any language, accents included), with single
+spaces, `_` or `-` between them: `{{Date}}`, `{{contact name}}`, `{{Order_ID}}`,
+`{{ship_date}}`, `{{part-no}}`. Spaces just inside the braces are ignored:
+`{{ Date }}` is the name `Date`. The key in `fields` is the name as written
+there, capitals included; `Date` and `date` are different fields and are not
+merged. How an accent is stored does not matter: `ê` as one character or as `e` plus a combining mark is the same name, and `docx_fields` lists the one-character form. Two keys that differ only in that are refused. A placeholder split across runs by Word still works, spaces included.
+`docx_fields` lists names in this form, and `fill_docx` accepts keys of this
+form only.
+
+Anything else between `{{` and `}}` (for example `{{contact.name}}` or `{{}}`),
+an unclosed `{{` and a stray `}}` are refused. The message quotes the text, up
+to 40 characters, and says whether it is in the body, a header or a footer:
+`The placeholder "{{contact.name}}" in the body is not a valid name. Use letters, digits, spaces, _ or -, such as {{contact_name}}.`
+
+`quotation` uses the same rule, and its reserved names are lowercase:
+`{{ total }}` counts as `total`, `{{Total}}` does not. The same goes for the
+reply template.
 
 `docx_fields` returns, for example,
 `{"fields": ["customer", "total"], "item_fields": ["sku", "product", "quantity", "unit_price", "amount"]}`.
@@ -108,7 +130,7 @@ field you give it must appear in the template.
 The reply template is plain text. `{{name}}` is replaced by a field. A line
 with an item placeholder is repeated once per item. The template must include
 `{{customer}}` and `{{total}}` on lines without item placeholders. It is refused
-if it names an unknown field, has a stray or malformed `{{` or `}}`, or is over
+if it names an unknown field, has a stray, unclosed or invalid `{{ }}`, or is over
 20,000 characters.
 
 Each item needs one exact SKU, a positive whole quantity and a price as whole
@@ -204,7 +226,11 @@ Not preserved or not supported:
 - Protected templates (editing restrictions), signed documents, tracked changes
   around a placeholder and embedded documents (`altChunk`) are refused. Remove
   the protection or accept the changes in Word, save a copy and try again.
-- Other formats (`.xlsm`, `.doc`, `.pdf`, PowerPoint) are refused.
+- Other formats (`.xlsm`, `.pdf`, PowerPoint) are refused, and the message names
+  the types the tool takes, such as `Choose a .xlsx or .csv file.` An old `.xls`
+  (Excel 97–2003) or `.doc` (Word 97–2003) file is refused with a note to open it
+  in Excel or Numbers (Word or Pages), save it as `.xlsx` (`.docx`) and choose
+  that file.
 
 ## Limits
 

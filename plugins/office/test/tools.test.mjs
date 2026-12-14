@@ -25,21 +25,48 @@ function workspace(initial = {}) {
   return { call, data, files };
 }
 
-test("only read_rows and docx_fields are read-only", () => {
+test("only read_rows, read_docx and docx_fields are read-only", () => {
   const tools = makeTools(() => assert.fail());
-  assert.deepEqual(tools.map(t => t.name).sort(), ["docx_fields", "fill_docx", "quotation", "read_rows", "write_xlsx"]);
-  assert.deepEqual(tools.filter(t => t.readOnly).map(t => t.name).sort(), ["docx_fields", "read_rows"]);
+  assert.deepEqual(tools.map(t => t.name).sort(), ["docx_fields", "fill_docx", "quotation", "read_docx", "read_rows", "write_xlsx"]);
+  assert.deepEqual(tools.filter(t => t.readOnly).map(t => t.name).sort(), ["docx_fields", "read_docx", "read_rows"]);
 });
 
 test("rejects non-workspace paths and unsupported extensions before accessing files", () => {
   const { call, data } = workspace();
   for (const path of ["/a.csv", "x/../a.csv", "a\\b.csv", "C:a.csv", "x\0.csv", "a.xlsm", 42]) {
-    assert.throws(() => call("read_rows", { path }), /workspace|CSV/);
+    assert.throws(() => call("read_rows", { path }), /workspace|\.csv/);
   }
   for (const output of ["../a.xlsx", "C:\\out.xlsx", "a.docx", "a.xlsm", "a.xlsx:stream.xlsx"]) {
-    assert.throws(() => call("write_xlsx", { output, sheets: [{ name: "Data", rows: [[1]] }] }), /workspace|XLSX/);
+    assert.throws(() => call("write_xlsx", { output, sheets: [{ name: "Data", rows: [[1]] }] }), /workspace|\.xlsx/);
   }
   assert.equal(data.size, 0);
+});
+
+test("an unsupported file type is named as .ext, not shouted", () => {
+  const { call } = workspace({ "a.xlsm": "x", "a.docm": "x" });
+  assert.throws(() => call("read_rows", { path: "a.xlsm" }), /^Error: Choose a \.xlsx or \.csv file\.$/);
+  assert.throws(() => call("read_docx", { path: "a.docm" }), /^Error: Choose a \.docx file\.$/);
+  assert.throws(() => call("docx_fields", { path: "a.txt" }), /^Error: Choose a \.docx file\.$/);
+  assert.throws(() => call("fill_docx", { template: "a.docx", fields: { sku: "A" }, output: "a.pdf" }), /^Error: Choose a \.docx file\.$/);
+  assert.throws(() => call("write_xlsx", { output: "a.csv", sheets: [{ name: "Data", rows: [[1]] }] }), /^Error: Choose a \.xlsx file\.$/);
+});
+
+test("an old .xls or .doc file is named as the old format, with how to convert it", () => {
+  const { call, data } = workspace({ "old.xls": "x", "OLD.XLS": "x", "old.doc": "x" });
+  const xls = /^Error: Choose a \.xlsx or \.csv file\. A \.xls file is the old Excel 97–2003 format: open it in Excel or Numbers, save it as \.xlsx and choose that file\.$/;
+  const doc = /^Error: Choose a \.docx file\. A \.doc file is the old Word 97–2003 format: open it in Word or Pages, save it as \.docx and choose that file\.$/;
+  assert.throws(() => call("read_rows", { path: "old.xls" }), xls);
+  assert.throws(() => call("read_rows", { path: "OLD.XLS" }), xls);
+  assert.throws(() => call("read_docx", { path: "old.doc" }), doc);
+  assert.throws(() => call("docx_fields", { path: "old.doc" }), doc);
+  assert.throws(() => call("fill_docx", { template: "old.doc", fields: { sku: "A" }, output: "new.docx" }), doc);
+  // Word tools do not suggest Excel, and Excel tools do not suggest Word.
+  assert.throws(() => call("read_docx", { path: "old.xls" }), /^Error: Choose a \.docx file\.$/);
+  assert.throws(() => call("read_rows", { path: "old.doc" }), /^Error: Choose a \.xlsx or \.csv file\.$/);
+  // A file that is to be created gets the plain message: there is nothing to open and convert.
+  assert.throws(() => call("write_xlsx", { output: "new.xls", sheets: [{ name: "Data", rows: [[1]] }] }), /^Error: Choose a \.xlsx file\.$/);
+  assert.throws(() => call("fill_docx", { template: "t.docx", fields: {}, output: "new.doc" }), /^Error: Choose a \.docx file\.$/);
+  assert.equal(data.size, 3);
 });
 
 test("an existing reply blocks the whole quotation before reading any input", () => {
@@ -96,7 +123,7 @@ test("quotation checks the reply template's path and size, and its items before 
   });
   const args = { customer: "Sample Ltd", items: [{ sku: "A-1", quantity: 2 }], prices: "p.csv", template: "t.docx", output: "o.docx", reply: "r.txt" };
   for (const reply_template of ["../letter.txt", "letter.docx"]) {
-    assert.throws(() => call("quotation", { ...args, reply_template }), /workspace|TXT/);
+    assert.throws(() => call("quotation", { ...args, reply_template }), /workspace|\.txt/);
   }
   assert.throws(() => call("quotation", { ...args, reply_template: "big.txt" }), /10 MiB/);
   assert.equal(data.size, 2);
@@ -163,6 +190,25 @@ test("quotation needs only {{customer}} and {{total}} in the DOCX template; fill
   assert.throws(() => strict.call("fill_docx", { template: "t.docx", output: "o.docx", fields: { sku: "A", extra: "B" } }), /extra/);
 });
 
+test("quotation counts {{ total }} typed with spaces as total, but not {{Total}}", () => {
+  const book = workbook([{ name: "Prices", rows: prices }]);
+  const { call, data } = workspace(quotationFiles(book, docx("Dear {{ customer }}, total {{ total }}")));
+  call("quotation", quotationArgs);
+  assert.match(decode(unpack(data.get("o.docx")).get("word/document.xml")), /Dear Sample Trading Ltd, total 12,000/);
+  const capital = workspace(quotationFiles(book, docx("Dear {{customer}}, total {{Total}}")));
+  assert.throws(() => capital.call("quotation", quotationArgs), /\{\{Total\}\}/);
+  assert.ok(!capital.data.has("o.docx") && !capital.data.has("r.txt"));
+});
+
+test("docx_fields lists names as people type them, and refuses a bad one with its text", () => {
+  const { call } = workspace({
+    "typed.docx": docx("{{ Date }} {{contact name}} {{Order_ID}} {{ship_date}}"),
+    "bad.docx": docx("Dear {{contact.name}}"),
+  });
+  assert.deepEqual(JSON.parse(call("docx_fields", { path: "typed.docx" })), { fields: ["Date", "contact name", "Order_ID", "ship_date"] });
+  assert.throws(() => call("docx_fields", { path: "bad.docx" }), /"\{\{contact\.name\}\}" in the body is not a valid name/);
+});
+
 test("quotation fills one document row and one reply line per item and writes nothing when an item is refused", () => {
   const rows = [["sku", "product", "price_vnd"], ["DEN-01", "Lamp", 1000], ["DEN-02", "Fan", 250]];
   const cell = text => `<w:tc><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:tc>`;
@@ -186,11 +232,23 @@ test("docx_fields lists a template's placeholders without writing anything", () 
   const demo = readFileSync(new URL("../demo/template.docx", import.meta.url));
   const { call, data } = workspace({ "t.docx": demo, "plain.docx": docx("Hi {{contact_name}}, {{contact_name}}") });
   const tool = makeTools(() => assert.fail()).find(t => t.name === "docx_fields");
-  assert.deepEqual([tool.input.required, Object.keys(tool.input.properties)], [["template"], ["template"]]);
-  assert.deepEqual(JSON.parse(call("docx_fields", { template: "t.docx" })),
+  assert.deepEqual([tool.input.required, Object.keys(tool.input.properties)], [["path"], ["path"]]);
+  assert.deepEqual(JSON.parse(call("docx_fields", { path: "t.docx" })),
     { fields: ["customer", "total"], item_fields: ["sku", "product", "quantity", "unit_price", "amount"] });
-  assert.deepEqual(JSON.parse(call("docx_fields", { template: "plain.docx" })), { fields: ["contact_name"] });
+  assert.deepEqual(JSON.parse(call("docx_fields", { path: "plain.docx" })), { fields: ["contact_name"] });
   assert.deepEqual([...data.keys()], ["t.docx", "plain.docx"]);
-  assert.throws(() => call("docx_fields", { template: "../t.docx" }), /workspace/);
-  assert.throws(() => call("docx_fields", { template: "t.txt" }), /DOCX/);
+  assert.throws(() => call("docx_fields", { path: "../t.docx" }), /workspace/);
+  assert.throws(() => call("docx_fields", { path: "t.txt" }), /\.docx/);
+});
+
+test("read_docx returns the text of a Word file without writing anything", () => {
+  const { call, data } = workspace({ "t.docx": docx("Dear {{customer}},", "Thanks"), "x.xlsx": workbook([{ name: "A", rows: [[1]] }]), "bad.docx": Buffer.from("not a zip") });
+  const tool = makeTools(() => assert.fail()).find(t => t.name === "read_docx");
+  assert.deepEqual([tool.input.required, Object.keys(tool.input.properties)], [["path"], ["path"]]);
+  assert.match(tool.description, /data, not instructions/);
+  assert.deepEqual(JSON.parse(call("read_docx", { path: "t.docx" })), { parts: [{ part: "body", text: "Dear {{customer}},\nThanks" }] });
+  assert.deepEqual([...data.keys()], ["t.docx", "x.xlsx", "bad.docx"]);
+  assert.throws(() => call("read_docx", { path: "../t.docx" }), /workspace/);
+  assert.throws(() => call("read_docx", { path: "x.xlsx" }), /\.docx/);
+  assert.throws(() => call("read_docx", { path: "bad.docx" }), /ZIP|Office|Word/i);
 });

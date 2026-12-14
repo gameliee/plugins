@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { decode, encode, escape, parse } from '../dev.openagentd/_xml.ts'
-import { docxFields, fillDocx } from '../dev.openagentd/_docx.ts'
+import { docxFields, docxText, fillDocx } from '../dev.openagentd/_docx.ts'
 import { pack, unpack } from '../dev.openagentd/_archive.ts'
 
 test('Office reads UTF-8 exactly and refuses malformed text', () => {
@@ -226,7 +226,7 @@ test('an item placeholder outside a table row is refused with a pointer to one t
     assert.throws(() => fillDocx(template(body), globals, quoteOptions), /\{\{(sku|amount)\}\}.*not in a table row.*one table row/s)
   }
   const header = `<w:hdr xmlns:w="${ns}">${para('{{product}}')}</w:hdr>`
-  assert.throws(() => fillDocx(template(para('{{customer}} {{total}}') + table(row('{{sku}}')), { 'word/header1.xml': header }), globals, quoteOptions), /\{\{product\}\}.*word\/header1\.xml.*not in a table row/s)
+  assert.throws(() => fillDocx(template(para('{{customer}} {{total}}') + table(row('{{sku}}')), { 'word/header1.xml': header }), globals, quoteOptions), /\{\{product\}\} in a header is not in a table row/)
 })
 
 test('more than one item row is refused', () => {
@@ -328,4 +328,151 @@ test('docxFields refuses the templates fillDocx cannot fill', () => {
   ]
   for (const [body, pattern, extra] of bad) assert.throws(() => listed(body, extra), pattern, String(pattern))
   assert.throws(() => docxFields(encode('Not a Word file'), itemNames), /ZIP|Office|DOCX/i)
+})
+
+test('docxText gives one line per paragraph, with line breaks, tabs and a placeholder split across runs', () => {
+  const body = `<w:p>${text('Dear {{cust')}${text('omer')}${text('}},')}</w:p>` +
+    `<w:p>${text('first')}<w:r><w:br/><w:t>second</w:t></w:r><w:r><w:tab/><w:t>tabbed</w:t></w:r></w:p>` +
+    '<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Bold &amp; plain</w:t></w:r><w:r><w:br w:type="page"/></w:r></w:p>' +
+    '<w:p><w:del><w:r><w:delText>removed</w:delText></w:r></w:del><w:ins><w:r><w:t>added</w:t></w:r></w:ins></w:p>'
+  assert.deepEqual(docxText(template(body)), {
+    parts: [{ part: 'body', text: 'Dear {{customer}},\nfirst\nsecond\ttabbed\nBold & plain\nadded' }]
+  })
+})
+
+test('docxText writes each table row as one line with cells joined by " | "', () => {
+  const cell = s => `<w:tc>${s}</w:tc>`
+  const body = para('Before') +
+    `<w:tbl><w:tr>${cell(para('SKU'))}${cell(para('Qty'))}</w:tr>` +
+    `<w:tr>${cell(para('{{sku}}'))}${cell(para('a') + para('b'))}${cell(`<w:tbl><w:tr>${cell(para('x'))}${cell(para('y'))}</w:tr></w:tbl>${para('')}`)}</w:tr></w:tbl>` + para('After')
+  assert.equal(docxText(template(body)).parts[0].text, 'Before\nSKU | Qty\n{{sku}} | a\nb | x | y\n\nAfter')
+})
+
+test('docxText lists headers and footers in order, skips empty ones and text in a fallback copy', () => {
+  const part = (tag, ...paragraphs) => `<w:${tag} xmlns:w="${ns}">${paragraphs.join('')}</w:${tag}>`
+  const box = '<mc:AlternateContent xmlns:mc="urn:mc"><mc:Choice><w:p>' + text('in box') + '</w:p></mc:Choice><mc:Fallback><w:p>' + text('in box') + '</w:p></mc:Fallback></mc:AlternateContent>'
+  const result = docxText(template(para('Body') + box, {
+    'word/footer1.xml': part('ftr', para('Page footer')),
+    'word/header2.xml': part('hdr', para('Second header')),
+    'word/header1.xml': part('hdr', para('First header')),
+    'word/header3.xml': part('hdr', '<w:p/>'),
+    'word/footnotes.xml': part('footnotes', para('Not listed')),
+  }))
+  assert.deepEqual(result.parts, [
+    { part: 'body', text: 'Body\nin box' },
+    { part: 'header', text: 'First header' },
+    { part: 'header', text: 'Second header' },
+    { part: 'footer', text: 'Page footer' },
+  ])
+})
+
+test('docxText cuts the text at 200,000 characters and says so', () => {
+  const long = 'é'.repeat(150000)
+  const result = docxText(template(para(long) + para(long)))
+  assert.equal(result.truncated, true)
+  assert.equal(result.parts.map(p => p.text.length).reduce((a, b) => a + b, 0), 200000)
+  assert.equal(docxText(template(para('short'))).truncated, undefined)
+})
+
+test('docxText refuses a file that is not a Word document', () => {
+  assert.throws(() => docxText(encode('Not a Word file')), /ZIP|Office|DOCX/i)
+  const other = pack(new Map([['[Content_Types].xml', encode(types)], ['xl/workbook.xml', encode('<workbook/>')]]))
+  assert.throws(() => docxText(other), /Word \(\.docx\)/)
+})
+
+// Placeholders as people type them: spaces inside the braces, capitals, spaces and hyphens in names.
+const bodyText = docx => bodyOf(docx).replace(/<[^>]+>/g, '')
+
+test('fills placeholders as people type them: padded, capitalised, with spaces or underscores', () => {
+  const body = para('{{ Date }} | {{contact name}} | {{Order_ID}} | {{ship_date}} | {{ part-no }}')
+  const fields = { Date: '2026-12-14', 'contact name': 'Lan', Order_ID: 'A-7', ship_date: 'Monday', 'part-no': 'X1' }
+  assert.equal(bodyText(fillDocx(template(body), fields)), '2026-12-14 | Lan | A-7 | Monday | X1')
+  assert.deepEqual(listed(body), { fields: ['Date', 'contact name', 'Order_ID', 'ship_date', 'part-no'] })
+})
+
+test('a name keeps its case: Date and date are different fields', () => {
+  assert.equal(bodyText(fillDocx(template(para('{{Date}} {{date}} {{ date }}')), { Date: 'A', date: 'B' })), 'A B B')
+  assert.deepEqual(listed(para('{{Date}} {{date}}')), { fields: ['Date', 'date'] })
+  assert.throws(() => fillDocx(template(para('{{Date}}')), { date: 'B' }), /\{\{Date\}\}/)
+  assert.throws(() => fillDocx(template(para('{{date}}')), { Date: 'B' }), /\{\{date\}\}/)
+})
+
+test('a padded placeholder split across runs is still filled, spaces included', () => {
+  const body = `<w:p>${text('Hi {{ con')}${text('tact na')}${text('me }}!')}</w:p>`
+  assert.equal(bodyText(fillDocx(template(body), { 'contact name': 'Lan' })), 'Hi Lan!')
+  const edge = `<w:p>${text('{{ ')}${text('Date')}${text(' }}')}</w:p>`
+  assert.equal(bodyText(fillDocx(template(edge), { Date: 'Mon' })), 'Mon')
+  assert.deepEqual(listed(body), { fields: ['contact name'] })
+})
+
+test('Vietnamese placeholder names work (checks that Vietnamese text survives)', () => {
+  const body = para('{{tên khách hàng}}: {{ Số điện thoại }}')
+  assert.equal(bodyText(fillDocx(template(body), { 'tên khách hàng': 'Nguyễn Văn Lâm', 'Số điện thoại': '0901 234 567' })), 'Nguyễn Văn Lâm: 0901 234 567')
+  assert.deepEqual(listed(body), { fields: ['tên khách hàng', 'Số điện thoại'] })
+  // The same name with the accents as separate combining marks.
+  const split = 'tên'.normalize('NFD')
+  assert.equal(bodyText(fillDocx(template(para(`{{${split}}}`)), { [split]: 'Lâm' })), 'Lâm')
+})
+
+test('item and reserved names work padded; a capitalised reserved name is not the reserved name', () => {
+  const body = para('{{ customer }}: {{ total }} ({{ item_count }})') + table(row('{{ sku }}', '{{ amount }}'))
+  const out = bodyOf(fillDocx(template(body), globals, quoteOptions))
+  assert.match(out, /Lan: 7,000 \(3\)/)
+  assert.match(out, /A-1.*2,000.*B-2.*3,000.*C-3.*2,000/s)
+  assert.deepEqual(listed(body), { fields: ['customer', 'total', 'item_count'], item_fields: ['sku', 'amount'] })
+  assert.throws(() => fillDocx(template(para('{{customer}} {{Total}}')), globals, quoteOptions), /\{\{Total\}\}/)
+  assert.throws(() => fillDocx(template(para('{{customer}} {{ Total }}')), { customer: 'Lan', total: '1' }, { required: ['customer', 'total'] }), /\{\{Total\}\}/)
+})
+
+test('a bad name is refused with the text quoted and the part named', () => {
+  const refused = (body, pattern, extra) => assert.throws(() => listed(body, extra), pattern, String(pattern))
+  refused(para('Dear {{contact.name}}'), /^Error: The placeholder "\{\{contact\.name\}\}" in the body is not a valid name\. Use letters, digits, spaces, _ or -, such as \{\{contact_name\}\}\.$/)
+  refused(para('{{a}}'), /"\{\{a\/b\}\}" in a header is not a valid name/, { 'word/header1.xml': `<w:hdr xmlns:w="${ns}">${para('{{a/b}}')}</w:hdr>` })
+  refused(para('{{a}}'), /"\{\{ a  b \}\}" in a footer is not a valid name/, { 'word/footer2.xml': `<w:ftr xmlns:w="${ns}">${para('{{ a  b }}')}</w:ftr>` })
+  for (const bad of ['{{}}', '{{ }}', '{{a  b}}', '{{a__}}', '{{_a}}', '{{a:b}}', '{{a\u00a0b}}', '{{a{{b}}']) {
+    refused(para('x ' + bad), /in the body is not a valid name|is incomplete/, undefined)
+  }
+  // A long bad name is quoted up to about 40 characters.
+  const long = '{{' + 'a.'.repeat(60) + '}}'
+  assert.throws(() => listed(para(long)), error => error.message.includes(`"${long.slice(0, 40)}…"`) && !error.message.includes(long.slice(0, 41)))
+  // Split across runs, the text is joined first.
+  assert.throws(() => listed(`<w:p>${text('{{contact')}${text('.name}}')}</w:p>`), /"\{\{contact\.name\}\}" in the body/)
+})
+
+test('an unclosed {{ or a stray }} is refused with the text quoted', () => {
+  assert.throws(() => listed(para('{{ok}} and {{bad')), /The placeholder "\{\{bad" in the body is incomplete\. End it with \}\}/)
+  assert.throws(() => listed(para('{{sku}')), /"\{\{sku\}" in the body is incomplete/)
+  assert.throws(() => listed(para('Total }} due')), /"Total \}\}" in the body has no \{\{ before it/)
+  assert.throws(() => listed(para('{sku}}')), /"\{sku\}\}" in the body has no \{\{ before it/)
+  assert.throws(() => fillDocx(template(para('{{sku}} {{bad')), { sku: 'A' }), /"\{\{bad" in the body is incomplete/)
+})
+
+test('a field name that could not be a placeholder is refused before filling', () => {
+  for (const name of ['contact.name', ' Date', 'Date ', '', 'a  b', 'a}}']) {
+    assert.throws(() => fillDocx(template(para('{{sku}}')), { sku: 'A', [name]: 'x' }), /The field name ".*" is not valid\. Use letters, digits, spaces, _ or -/, JSON.stringify(name))
+  }
+  assert.throws(() => fillDocx(template(para('{{customer}}') + table(row('{{sku}}'))), { customer: 'Lan' }, { items: [{ 'a.b': 'x' }] }), /The field name "a\.b" is not valid/)
+})
+
+test('accents stored as composed or combined characters are the same name (checks that Vietnamese text survives)', () => {
+  const nfc = 'tên khách hàng', nfd = nfc.normalize('NFD')
+  assert.notEqual(nfc, nfd)
+  // NFD placeholder in the template, NFC key; and the other way round.
+  assert.equal(bodyText(fillDocx(template(para(`{{${nfd}}}`)), { [nfc]: 'Lâm' })), 'Lâm')
+  assert.equal(bodyText(fillDocx(template(para(`{{ ${nfc} }}`)), { [nfd]: 'Lâm' })), 'Lâm')
+  assert.equal(bodyText(fillDocx(template(para(`{{${nfd}}} {{${nfc}}}`)), { [nfd]: 'Lâm' })), 'Lâm Lâm')
+  // Listed names are composed, once each.
+  assert.deepEqual(listed(para(`{{${nfd}}} {{${nfc}}}`)), { fields: [nfc] })
+  assert.ok(listed(para(`{{${nfd}}}`)).fields[0] === nfc)
+  // Item rows too.
+  const items = [{ [nfd]: 'Đèn' }]
+  assert.match(bodyText(fillDocx(template(para('{{customer}}') + table(row(`{{${nfc}}}`))), { customer: 'Lan' }, { items })), /Đèn/)
+  // Case is still kept: a capital is another name.
+  assert.throws(() => fillDocx(template(para('{{Tên}}')), { 'tên': 'x' }), /\{\{Tên\}\}/)
+})
+
+test('two field keys that are the same name once accents are combined are refused', () => {
+  const nfc = 'tên', nfd = nfc.normalize('NFD')
+  assert.throws(() => fillDocx(template(para(`{{${nfc}}}`)), { [nfc]: 'a', [nfd]: 'b' }), error => error.message.includes(`"${nfc}"`) && /same name/.test(error.message))
+  assert.throws(() => fillDocx(template(para('{{customer}}') + table(row('{{tên}}'))), { customer: 'Lan' }, { items: [{ [nfc]: 'a', [nfd]: 'b' }] }), /same name/)
 })

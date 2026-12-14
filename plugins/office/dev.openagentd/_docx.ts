@@ -2,8 +2,47 @@ import { pack, unpack } from "./_archive.ts";
 import { decode, encode, escape, parse } from "./_xml.ts";
 
 const MAX_VALUE = 2000;
-const PLACEHOLDER = /\{\{([a-z_][a-z0-9_]*)\}\}/g;
 const PART = /^word\/(document|(header|footer)\d*)\.xml$/;
+
+// Everything between a pair of braces. The text is a valid name only if `placeholderName` accepts it.
+export const PLACEHOLDER = /\{\{([^{}]*)\}\}/g;
+// A name is letters, digits and combining marks (accents typed as separate characters), with single
+// spaces, _ or - between them. Spaces at the ends inside the braces are ignored. The case is kept,
+// and the name is returned in composed form (NFC), so the way an accent is stored never matters.
+const WORD = "[\\p{L}\\p{N}\\p{M}]+";
+const NAME = new RegExp(`^${WORD}(?:[ _-]${WORD})*$`, "u");
+
+export function placeholderName(inner: string): string | null {
+  const name = inner.normalize("NFC").replace(/^ +| +$/g, "");
+  return NAME.test(name) ? name : null;
+}
+
+// At most 40 characters of the text, quoted, for a message.
+export function quoted(text: string): string {
+  return `"${text.length > 40 ? `${text.slice(0, 40)}…` : text}"`;
+}
+
+export function invalidName(raw: string, where: string): Error {
+  return new Error(`The placeholder ${quoted(raw)} in ${where} is not a valid name. Use letters, digits, spaces, _ or -, such as {{contact_name}}.`);
+}
+
+// The first "{{" with no "}}" to close it, or "}}" with no "{{" before it, outside the complete
+// placeholders of the text; null when every brace pair is complete.
+export function strayBraces(text: string, where: string): Error | null {
+  let pos = 0;
+  for (const m of [...text.matchAll(PLACEHOLDER), { index: text.length, 0: "" }]) {
+    const gap = text.slice(pos, m.index);
+    const at = gap.search(/\{\{|\}\}/);
+    if (at >= 0) {
+      const i = pos + at;
+      return text.startsWith("{{", i)
+        ? new Error(`The placeholder ${quoted(text.slice(i))} in ${where} is incomplete. End it with }} and use only a name inside, such as {{contact_name}}.`)
+        : new Error(`The text ${quoted(text.slice(Math.max(0, i - 38), i + 2))} in ${where} has no {{ before it. Start the placeholder with {{, such as {{contact_name}}.`);
+    }
+    pos = m.index! + m[0].length;
+  }
+  return null;
+}
 
 type Run = { open: number; start: number; end: number; attrs: Record<string, string>; name: string; text: string };
 type Edit = { from: number; to: number; text: string };
@@ -23,8 +62,23 @@ type Fill = {
   itemRows: number;
 };
 
+// The same fields with their names in composed form. Two names that differ only in how an accent
+// is stored are one name, and are refused.
+function composeNames(fields: Fields): Fields {
+  const out: Fields = {};
+  const given = new Map<string, string>();
+  for (const [name, value] of Object.entries(fields)) {
+    const composed = name.normalize("NFC");
+    if (given.has(composed)) throw new Error(`The field names ${quoted(given.get(composed)!)} and ${quoted(name)} are the same name; only the way an accent is stored differs. Give it once.`);
+    given.set(composed, name);
+    out[composed] = value;
+  }
+  return out;
+}
+
 function checkFields(fields: Record<string, string>): void {
   for (const [name, value] of Object.entries(fields)) {
+    if (placeholderName(name) !== name) throw new Error(`The field name ${quoted(name)} is not valid. Use letters, digits, spaces, _ or -, such as contact_name.`);
     if (typeof value !== "string") throw new Error(`The value for field "${name}" must be text.`);
     if (value.trim() === "") throw new Error(`The value for field "${name}" is empty. Fill it in and try again.`);
     if (value.length > MAX_VALUE) throw new Error(`The value for field "${name}" is longer than ${MAX_VALUE} characters.`);
@@ -136,18 +190,16 @@ function fillPart(xml: string, fill: Fill, label: string): string {
     if (tracked) throw new Error(`A placeholder in ${label} is inside tracked changes. Accept or reject all changes in Word and try again.`);
     const matches = paragraph.matches;
     for (const m of full.matchAll(PLACEHOLDER)) {
-      const name = m[1];
+      const name = placeholderName(m[1]);
+      if (name === null) throw invalidName(m[0], label);
       if (!scan && !Object.prototype.hasOwnProperty.call(fields, name) && !itemNames.has(name)) { missing.add(name); continue; }
       if (breaks.some(b => b > m.index! && b < m.index! + m[0].length)) {
         throw new Error(`The placeholder {{${name}}} in ${label} has a tab or line break, or another non-text item such as a special hyphen, symbol or picture, inside it. Retype it as plain text without that item and try again.`);
       }
       matches.push({ s: m.index!, e: m.index! + m[0].length, name });
     }
-    const cleaned = full.replace(PLACEHOLDER, "");
-    if (cleaned.includes("{{") || cleaned.includes("}}")) {
-      if (matches.length === 0 && missing.size) continue;
-      throw new Error(`A placeholder in ${label} is incomplete or not a valid name ("{{" and "}}" must enclose a name such as sku). Fix the template and try again.`);
-    }
+    const stray = strayBraces(full, label);
+    if (stray) throw stray;
     if (matches.length) found.push(paragraph);
   }
 
@@ -192,14 +244,18 @@ function fillPart(xml: string, fill: Fill, label: string): string {
 
 // The checks and the walk over the parts that filling and listing share. Returns the parts, filled
 // unless `fill.scan` is set.
-function walk(bytes: Uint8Array, fill: Fill): Map<string, Uint8Array> {
+function openDocx(bytes: Uint8Array): { parts: Map<string, Uint8Array>; types: string } {
   const parts = unpack(bytes);
   const types = parts.get("[Content_Types].xml");
-  const document = parts.get("word/document.xml");
-  if (!types || !document || !decode(types).includes("wordprocessingml.document.main+xml")) {
+  if (!types || !parts.has("word/document.xml") || !decode(types).includes("wordprocessingml.document.main+xml")) {
     throw new Error("This is not a Word (.docx) document. Save the template as .docx and try again.");
   }
-  if (decode(types).includes("macroEnabled")) throw new Error("Macro-enabled documents are not supported.");
+  return { parts, types: decode(types) };
+}
+
+function walk(bytes: Uint8Array, fill: Fill): Map<string, Uint8Array> {
+  const { parts, types } = openDocx(bytes);
+  if (types.includes("macroEnabled")) throw new Error("Macro-enabled documents are not supported.");
   for (const path of parts.keys()) {
     if (path.startsWith("_xmlsignatures/")) throw new Error("This document is digitally signed. Filling it would break the signature.");
     if (/vbaProject/i.test(path)) throw new Error("This document contains macros, which are not supported.");
@@ -222,7 +278,8 @@ function walk(bytes: Uint8Array, fill: Fill): Map<string, Uint8Array> {
       continue;
     }
     const xml = decode(data);
-    const filled = fillPart(xml, fill, path);
+    const label = path.startsWith("word/header") ? "a header" : path.startsWith("word/footer") ? "a footer" : "the body";
+    const filled = fillPart(xml, fill, label);
     if (filled !== xml) out.set(path, encode(filled));
   }
   if (fill.missing.size) {
@@ -249,9 +306,10 @@ function walk(bytes: Uint8Array, fill: Fill): Map<string, Uint8Array> {
 // outside the item row; the others may go unused.
 // `items` gives one set of values per item. The table row that holds an item placeholder is
 // repeated for each of them, in order.
-export function fillDocx(bytes: Uint8Array, fields: Fields, options: { required?: string[]; items?: Fields[] } = {}): Uint8Array {
+export function fillDocx(bytes: Uint8Array, given: Fields, options: { required?: string[]; items?: Fields[] } = {}): Uint8Array {
+  const fields = composeNames(given);
   checkFields(fields);
-  const items = options.items ?? null;
+  const items = options.items?.map(composeNames) ?? null;
   if (items) {
     if (!items.length) throw new Error("Give at least one item to repeat in the table row.");
     items.forEach(checkFields);
@@ -281,4 +339,71 @@ export function docxFields(bytes: Uint8Array, itemNames: string[]): { fields: st
   const fill: Fill = { scan: true, fields: {}, items: [{}], itemNames: new Set(itemNames), used: new Set(), rowUsed: new Set(), missing: new Set(), itemRows: 0 };
   walk(bytes, fill);
   return fill.itemRows ? { fields: [...fill.used], item_fields: [...fill.rowUsed] } : { fields: [...fill.used] };
+}
+
+const MAX_TEXT = 200000;
+
+// The plain text of one part: a line per paragraph, a table row per line with its cells joined by
+// " | ", a line break as \n and a tab as \t. Text deleted by a tracked change and the fallback copy
+// of a text box are left out.
+function partText(xml: string): string {
+  // A frame is a paragraph (its text), a table, a row (its cells) or any other container (its lines).
+  type Frame = { name: string; text: string; lines: string[] };
+  const stack: Frame[] = [{ name: "", text: "", lines: [] }];
+  let inText = false;
+  let skip = 0;
+  const top = () => stack[stack.length - 1];
+  parse(xml, {
+    open(name, attrs) {
+      if (skip || name === "mc:Fallback") { skip++; return; }
+      if (name === "w:t") inText = true;
+      else if (name === "w:tab") top().text += "\t";
+      else if (name === "w:cr" || (name === "w:br" && (!attrs["w:type"] || attrs["w:type"] === "textWrapping"))) top().text += "\n";
+      else if (name === "w:noBreakHyphen") top().text += "-";
+      else if (name === "w:p" || name === "w:tbl" || name === "w:tr" || name === "w:tc" || name === "w:txbxContent") stack.push({ name, text: "", lines: [] });
+    },
+    text(value) {
+      if (inText && !skip) top().text += value;
+    },
+    close(name) {
+      if (skip) { skip--; return; }
+      if (name === "w:t") { inText = false; return; }
+      if (!(name === "w:p" || name === "w:tbl" || name === "w:tr" || name === "w:tc" || name === "w:txbxContent")) return;
+      const frame = stack.pop()!;
+      const parent = top();
+      if (name === "w:p") parent.lines.push(frame.text);
+      else if (name === "w:tc") parent.lines.push(frame.lines.join("\n")); // a row's lines are its cells
+      else if (name === "w:tr") parent.lines.push(frame.lines.join(" | "));
+      else if (name === "w:txbxContent") parent.text += frame.lines.join("\n"); // the parent is the paragraph that holds the box
+      else parent.lines.push(...frame.lines);
+    },
+  });
+  return stack[0].lines.join("\n");
+}
+
+// The text of the body, then of each header and footer in order, as `parts`. Parts without text are
+// left out. The text is cut at 200,000 characters in all, and `truncated` says so.
+export function docxText(bytes: Uint8Array): { parts: { part: "body" | "header" | "footer"; text: string }[]; truncated?: true } {
+  const { parts } = openDocx(bytes);
+  const found = [...parts.keys()].filter(path => PART.test(path)).map(path => {
+    const kind = path.startsWith("word/header") ? "header" : path.startsWith("word/footer") ? "footer" : "body";
+    return { path, part: kind as "body" | "header" | "footer", rank: ["body", "header", "footer"].indexOf(kind), number: Number(/\d+/.exec(path)?.[0] ?? 0) };
+  }).sort((a, b) => a.rank - b.rank || a.number - b.number);
+  const result: { part: "body" | "header" | "footer"; text: string }[] = [];
+  let left = MAX_TEXT;
+  let truncated = false;
+  for (const { path, part } of found) {
+    let text = partText(decode(parts.get(path)!));
+    if (text.trim() === "") continue;
+    if (text.length > left) {
+      truncated = true;
+      // Do not end on half of a surrogate pair.
+      if (left > 0 && /[\ud800-\udbff]/.test(text[left - 1])) left--;
+      text = text.slice(0, left);
+    }
+    left -= text.length;
+    if (text !== "") result.push({ part, text });
+    if (truncated) break;
+  }
+  return truncated ? { parts: result, truncated: true } : { parts: result };
 }

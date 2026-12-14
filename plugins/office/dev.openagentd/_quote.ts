@@ -1,3 +1,4 @@
+import { PLACEHOLDER, invalidName, placeholderName, strayBraces } from './_docx.ts'
 import type { Cell } from './_sheet.ts'
 
 const unsafeText = /[\p{Cc}\p{Cf}\u2028\u2029]/u
@@ -36,8 +37,6 @@ function amount(value: number) {
   return String(value).replace(/\B(?=(\d{3})+(?!\d))/g, ',')
 }
 
-const placeholder = /\{\{([a-z_][a-z0-9_]*)\}\}/g
-
 // Per item, in this order. A table row (DOCX) or a line (reply) that uses one of them is repeated for each item.
 export const ITEM_FIELDS = ['sku', 'product', 'quantity', 'unit_price', 'amount']
 const GLOBAL_FIELDS = ['customer', 'total', 'item_count']
@@ -46,17 +45,18 @@ type Fields = Record<string, string>
 
 function fillReply(template: string, fields: Fields, items: Fields[]) {
   if (template.length > 20000) throw new Error('The reply template is over 20,000 characters. Shorten it.')
-  if (/\{\{|\}\}/.test(template.replace(placeholder, ''))) {
-    throw new Error('The reply template has a malformed {{ or }}. Write placeholders as {{name}}.')
-  }
+  for (const m of template.matchAll(PLACEHOLDER)) if (placeholderName(m[1]) === null) throw invalidName(m[0], 'the reply template')
+  const stray = strayBraces(template, 'the reply template')
+  if (stray) throw stray
   const used = new Set<string>()
-  const fill = (line: string, values: Fields, outside: boolean) => line.replace(placeholder, (_, name: string) => {
+  const fill = (line: string, values: Fields, outside: boolean) => line.replace(PLACEHOLDER, (_, inner: string) => {
+    const name = placeholderName(inner)!
     if (!Object.hasOwn(values, name)) throw new Error(`The reply template uses {{${name}}}, which is not a field. Use ${[...GLOBAL_FIELDS, ...ITEM_FIELDS].join(', ')}.`)
     if (outside) used.add(name)
     return values[name]
   })
   const lines = template.split('\n').map(line => {
-    const repeated = [...line.matchAll(placeholder)].some(m => ITEM_FIELDS.includes(m[1]))
+    const repeated = [...line.matchAll(PLACEHOLDER)].some(m => ITEM_FIELDS.includes(placeholderName(m[1])!))
     return repeated ? items.map(item => fill(line, { ...fields, ...item }, false)).join('\n') : fill(line, fields, true)
   })
   for (const name of ['customer', 'total']) {

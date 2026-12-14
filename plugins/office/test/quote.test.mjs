@@ -152,12 +152,18 @@ test('reply template: every line with an item placeholder is repeated once per i
     'Sample Trading Ltd 1\n$& {{x}}')
 })
 
+test('reply template: spaces inside the braces are ignored, as in the Word template', () => {
+  const { reply } = run([header, item], [lamp], 'Hi {{ customer }}\n{{ product }} x{{quantity }}\nTotal {{ total }}')
+  assert.equal(reply, 'Hi Sample Trading Ltd\nBamboo desk lamp x12\nTotal 5,100,000')
+})
+
 test('reply template: refuses unknown, malformed, missing-required or oversized templates', () => {
   const ok = '{{customer}} {{total}}'
   for (const [bad, pattern] of [
-    [ok + ' {{unknown}}', /unknown/], [ok + ' {{Sku}}', /malformed/], [ok + ' {{ sku }}', /malformed/],
-    [ok + ' {{sku}', /malformed/], [ok + ' {sku}} ', /malformed/], [ok + ' {{', /malformed/], [ok + ' }}', /malformed/],
-    [ok + ' {{{sku}}}}', /malformed/], ['{{total}}', /customer/], ['{{customer}}\n{{sku}}', /total/], ['', /customer/],
+    [ok + ' {{unknown}}', /unknown/], [ok + ' {{Sku}}', /\{\{Sku\}\}, which is not a field/], [ok + ' {{ Total }}', /\{\{Total\}\}, which is not a field/],
+    [ok + ' {{contact.name}}', /"\{\{contact\.name\}\}".*not a valid name/],
+    [ok + ' {{sku}', /"\{\{sku\}" in the reply template is incomplete/], [ok + ' {sku}} ', /no \{\{ before it/],
+    [ok + ' {{', /"\{\{" in the reply template is incomplete/], [ok + ' }}', /no \{\{ before it/], [ok + ' {{{sku}}}}', /no \{\{ before it/], ['{{total}}', /customer/], ['{{customer}}\n{{sku}}', /total/], ['', /customer/],
     // A required field only inside the repeated line does not count.
     ['{{customer}}\n{{sku}} {{total}}', /\{\{total\}\}/], ['{{total}}\n{{customer}} {{sku}}', /\{\{customer\}\}/],
     [ok + ' {{constructor}}', /constructor/], [ok + ' '.repeat(20000), /20,000/],
