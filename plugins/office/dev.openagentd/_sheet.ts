@@ -1,5 +1,5 @@
 import { decodeCodePage, ENCODINGS, type Encoding } from './_codepage.ts'
-import { decode, encode, escape, parse, parseSteps } from './_xml.ts'
+import { decode, encode, escape, parse, parseSteps, STOP } from './_xml.ts'
 import { packSteps, unpackSteps } from './_archive.ts'
 import { parseFormula } from './_formula.ts'
 import { finish, SLICE, type Job } from './_job.ts'
@@ -289,7 +289,7 @@ export function* readRowsSteps(bytes: Uint8Array, format: 'xlsx' | 'csv', option
   if (format === 'csv') {
     if (sheet !== undefined) throw Error('CSV files have no sheet names.')
     readCsv(decodeCsv(bytes, encoding), append)
-  } else if (format === 'xlsx') yield* readXlsxSteps(bytes, sheet, options.requireSheet === true, append, options.onSheets)
+  } else if (format === 'xlsx') yield* readXlsxSteps(bytes, sheet, options.requireSheet === true, append, options.onSheets, start, options.count === undefined ? Infinity : start + count)
   else throw Error('Unsupported spreadsheet format.')
   while (rows.length && isEmpty(rows[rows.length - 1])) rows.pop()
   return rows
@@ -449,7 +449,44 @@ function isoDate(serial: number, is1904: boolean, ref: string): string {
 
 const columnName = columnLetters
 
-function* readXlsxSteps(bytes: Uint8Array, sheet: string | undefined, requireSheet: boolean, append: Append, onSheets?: (sheets: SheetName[]) => void): Job<void> {
+const attribute = String.raw`\s+[\w:.-]+\s*=\s*(?:"[^"]*"|'[^']*')`
+const sheetDataTag = new RegExp(String.raw`<([\w.-]+:)?sheetData(?:${attribute})*\s*(/?)>`)
+const rowStart = /<(?:[\w.-]+:)?row(?=[\s>/])/g
+const rowTag = new RegExp(String.raw`<(?:[\w.-]+:)?row((?:${attribute})*)\s*/?>`, 'y')
+const attributes = new RegExp(String.raw`\s+([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')`, 'g')
+
+// The worksheet XML without the rows before the first one numbered `start` or more, and the number of the row
+// just before it, so that parsing does not begin at the top of a sheet of thousands of rows. The part before
+// the rows (the root element with its namespaces) stays. It numbers the rows as the parser does, and gives up
+// (the whole XML, row 0) for any XML it is not sure of: a comment, CDATA, an unusual tag or a bad row number,
+// which the parser then answers as before.
+function skipRows(xml: string, start: number): { xml: string, before: number } {
+  const whole = { xml, before: 0 }
+  if (start === 1 || xml.includes('<![CDATA[') || xml.includes('<!--') || xml.indexOf('<?', 2) >= 0) return whole
+  const data = sheetDataTag.exec(xml)
+  if (!data || data[2]) return whole
+  const head = data.index + data[0].length
+  const close = xml.indexOf(`</${data[1] ?? ''}sheetData>`, head)
+  if (close < 0) return whole
+  let before = 0
+  rowStart.lastIndex = head
+  for (let found = rowStart.exec(xml); found && found.index < close; found = rowStart.exec(xml)) {
+    rowTag.lastIndex = found.index
+    const tag = rowTag.exec(xml)
+    if (!tag) return whole
+    let r: string | undefined
+    for (const [, name, double, single] of tag[1].matchAll(attributes)) if (name === 'r') r = double ?? single
+    const next = r === undefined ? before + 1 : /^[1-9]\d*$/.test(r) ? Number(r) : 0
+    if (next <= before || next > maxRow) return whole
+    if (next >= start) return { xml: xml.slice(0, head) + xml.slice(found.index), before }
+    before = next
+  }
+  // No row is wanted: only the end of the sheet data is left to parse.
+  return { xml: xml.slice(0, head) + xml.slice(close), before }
+}
+
+// The rows from `start` up to, not including, `end` are wanted.
+function* readXlsxSteps(bytes: Uint8Array, sheet: string | undefined, requireSheet: boolean, append: Append, onSheets: ((sheets: SheetName[]) => void) | undefined, start: number, end: number): Job<void> {
   const parts = yield* unpackSteps(bytes)
   const rels = relationships(part(parts, 'xl/_rels/workbook.xml.rels'), 'xl')
   const sheets: { name: string, hidden: boolean, kind: 'worksheet' | 'chart' | 'other', path: string }[] = []
@@ -511,12 +548,16 @@ function* readXlsxSteps(bytes: Uint8Array, sheet: string | undefined, requireShe
     throw Error('The worksheet has a cell type that is not supported. Save plain text or numbers.')
   }
   yield
-  yield* parseSteps(part(parts, chosen.path), {
+  const from = skipRows(part(parts, chosen.path), start)
+  rowNumber = from.before
+  yield* parseSteps(from.xml, {
     open(tag, a) {
       const name = localName(tag)
       if (name === 'row') {
         const next = a.r === undefined ? rowNumber + 1 : /^[1-9]\d*$/.test(a.r) ? Number(a.r) : 0
         if (next <= rowNumber || next > maxRow) throw Error('Worksheet rows must be numbered in increasing order.')
+        // Nothing from here on is returned (without `count`, a later row with data is an error, so that read goes on).
+        if (next >= end) throw STOP
         rowNumber = next; row = []; column = 0; rowOpen = true
       } else if (name === 'c' && rowOpen) {
         let next = column + 1

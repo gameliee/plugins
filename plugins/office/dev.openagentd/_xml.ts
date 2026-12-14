@@ -29,32 +29,16 @@ export function encode(text: string): Uint8Array {
 }
 
 export function decode(bytes: Uint8Array): string {
-  const invalid = () => new Error("This file is not valid UTF-8. Save a UTF-8 copy and try again.");
-  // UTF-16 code units, turned into text in slices small enough for fromCharCode.apply.
-  const units = new Uint16Array(bytes.length);
-  let n = 0;
-  for (let i = 0; i < bytes.length;) {
-    let cp = bytes[i++];
-    if (cp >= 128) {
-      if (cp < 194 || cp > 244) throw invalid();
-      const count = cp < 224 ? 1 : cp < 240 ? 2 : 3;
-      cp &= 63 >> count;
-      for (let k = 0; k < count; k++) {
-        const next = bytes[i++];
-        if ((next & 192) !== 128) throw invalid();
-        cp = (cp << 6) | (next & 63);
-      }
-      if ((count === 2 && cp < 2048) || (count === 3 && cp < 65536) ||
-          (cp >= 0xd800 && cp <= 0xdfff) || cp > 0x10ffff) throw invalid();
-    }
-    if (cp >= 65536) {
-      units[n++] = 0xd800 + ((cp - 65536) >> 10);
-      units[n++] = 0xdc00 + ((cp - 65536) & 1023);
-    } else units[n++] = cp;
-  }
+  // Each byte as one character (a native copy, in slices small enough for apply), then the host's own strict
+  // UTF-8 reader through the global escape (not the XML escape below): it refuses overlong forms, surrogates,
+  // values above U+10FFFF and cut-off sequences. A byte loop here took a third of the time to read a large worksheet.
   const chunks: string[] = [];
-  for (let k = 0; k < n; k += 8192) chunks.push(String.fromCharCode.apply(null, units.subarray(k, Math.min(k + 8192, n)) as unknown as number[]));
-  return chunks.join("");
+  for (let k = 0; k < bytes.length; k += 8192) chunks.push(String.fromCharCode.apply(null, bytes.subarray(k, k + 8192) as unknown as number[]));
+  try {
+    return decodeURIComponent(globalThis.escape(chunks.join("")));
+  } catch {
+    throw new Error("This file is not valid UTF-8. Save a UTF-8 copy and try again.");
+  }
 }
 
 export function escape(text: string): string {
@@ -71,6 +55,9 @@ type Handlers = {
 };
 
 export const parse = (xml: string, handlers: Handlers): void => finish(parseSteps(xml, handlers));
+
+// A handler throws this to end the parse early, when what is left of the XML is not wanted. The rest is not checked.
+export const STOP = Symbol("stop parsing");
 
 // The same, as a job that yields after every `slice` characters of XML (see _job.ts).
 export function* parseSteps(xml: string, handlers: Handlers, slice = SLICE_BYTES): Job<void> {
@@ -94,10 +81,14 @@ export function* parseSteps(xml: string, handlers: Handlers, slice = SLICE_BYTES
     depth--;
   });
   let at = 0;
-  do {
-    parser.write(xml.slice(at, at + slice));
-    at += slice;
-    if (at < xml.length) yield;
-  } while (at < xml.length);
-  parser.close();
+  try {
+    do {
+      parser.write(xml.slice(at, at + slice));
+      at += slice;
+      if (at < xml.length) yield;
+    } while (at < xml.length);
+    parser.close();
+  } catch (error) {
+    if (error !== STOP) throw error;
+  }
 }
