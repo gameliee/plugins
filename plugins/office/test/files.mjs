@@ -44,3 +44,34 @@ export function docxBody(body) {
     ['word/document.xml', encode(`<w:document xmlns:w="${ns}"><w:body>${body}</w:body></w:document>`)],
   ]))
 }
+
+const pml = 'http://schemas.openxmlformats.org/presentationml/2006/main'
+const dml = 'http://schemas.openxmlformats.org/drawingml/2006/main'
+
+// A PPTX from slides in presentation order: { file, show, shapes, notes }. `file` names the part
+// (slide<n> by position when omitted), `show: false` hides the slide, `shapes` is the XML of its shape
+// tree and `notes` the XML of its notes slide's shape tree. The slides are listed in presentation.xml in
+// the order given, with relationship ids that do not follow that order.
+export function pptx(slides) {
+  const parts = new Map([
+    ['[Content_Types].xml', encode('<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/></Types>')],
+  ])
+  const ids = [], rels = []
+  slides.forEach(({ file, show, shapes = '', notes }, i) => {
+    const name = file ?? `slide${i + 1}`, id = `rId${slides.length - i + 10}`
+    ids.push(`<p:sldId id="${256 + i}" r:id="${id}"/>`)
+    rels.push(`<Relationship Id="${id}" Type="${rel}/slide" Target="slides/${name}.xml"/>`)
+    parts.set(`ppt/slides/${name}.xml`, encode(`<p:sld xmlns:p="${pml}" xmlns:a="${dml}" xmlns:r="${rel}"${show === false ? ' show="0"' : ''}><p:cSld><p:spTree>${shapes}</p:spTree></p:cSld></p:sld>`))
+    if (notes !== undefined) {
+      parts.set(`ppt/notesSlides/notes${name}.xml`, encode(`<p:notes xmlns:p="${pml}" xmlns:a="${dml}"><p:cSld><p:spTree>${notes}</p:spTree></p:cSld></p:notes>`))
+      parts.set(`ppt/slides/_rels/${name}.xml.rels`, encode(`<Relationships xmlns="${pkg}"><Relationship Id="rId1" Type="${rel}/slideLayout" Target="../slideLayouts/slideLayout1.xml"/><Relationship Id="rId2" Type="${rel}/notesSlide" Target="../notesSlides/notes${name}.xml"/></Relationships>`))
+    }
+  })
+  parts.set('ppt/presentation.xml', encode(`<p:presentation xmlns:p="${pml}" xmlns:r="${rel}"><p:sldMasterIdLst/><p:sldIdLst>${ids.join('')}</p:sldIdLst></p:presentation>`))
+  parts.set('ppt/_rels/presentation.xml.rels', encode(`<Relationships xmlns="${pkg}"><Relationship Id="rId1" Type="${rel}/slideMaster" Target="slideMasters/slideMaster1.xml"/>${rels.join('')}</Relationships>`))
+  return pack(parts)
+}
+
+// A text shape: `ph` is its placeholder type (none for a plain text box); each text is one paragraph.
+export const shape = (ph, ...paragraphs) =>
+  `<p:sp><p:nvSpPr><p:cNvPr id="2" name="S"/><p:cNvSpPr/><p:nvPr>${ph ? `<p:ph type="${ph}"/>` : ''}</p:nvPr></p:nvSpPr><p:txBody><a:bodyPr/>${paragraphs.map(t => `<a:p><a:r><a:rPr lang="en"/><a:t>${t}</a:t></a:r></a:p>`).join('')}</p:txBody></p:sp>`

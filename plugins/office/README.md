@@ -1,16 +1,18 @@
 # office
 
-Reads rows from local XLSX and CSV files, creates new XLSX workbooks and DOCX documents, fills
-`{{placeholder}}` text in a DOCX template, and builds a draft quotation of one
+Reads rows from local XLSX and CSV files, reads the text of DOCX documents and PPTX presentations, creates new XLSX workbooks and DOCX documents, fills
+`{{placeholder}}` text in DOCX and PPTX templates, and builds a draft quotation of one
 or several products from a customer name, a list of items and a price list. Everything happens on files in the session's
 workspace. The plugin never sends email and never writes to any remote service.
 
 | Tool | What it does |
 | --- | --- |
 | `read_rows` | Returns up to 5,000 rows from an `.xlsx` or `.csv`. A CSV is read as UTF-8; one saved by Excel on Windows in a code page needs `encoding` (see below). A formula cell comes back as `{"formula": "SUM(C2:C4)"}`, with `"value"` (the result stored in the file, which `write_xlsx` and Excel both save) when the file has one; nothing is calculated. A date cell comes back as `YYYY-MM-DD` text (with a time, `YYYY-MM-DDThh:mm:ss`; a time alone, `hh:mm:ss`). For `.xlsx` it also returns `sheets`, the worksheet names in workbook order, with `hidden: true` on hidden ones. |
+| `read_pptx` | Read-only. Returns the text of a `.pptx` as `slides` in presentation order (the order of `ppt/presentation.xml`, not of the file names), each `{slide, title?, text, notes?}` with `hidden: true` on a hidden slide. `title` is the title placeholder; `text` has one line per paragraph in shape order (shapes in a group included), a line break as `\n` and each table row as one line with its cells joined by ` | `; `notes` are the speaker notes. Text that only comes from the slide layout or master is not included. No pictures, chart data, comments or formatting. Text is cut at 200,000 characters, with `"truncated": true`, and later slides are left out. Use it to summarise a deck or pull numbers out of it. |
 | `write_xlsx` | Creates a new `.xlsx` with 1 to 20 sheets, each `{name, rows, formats?}`. Text stays text, even if it starts with `=`. A first row of text becomes a dark, frozen heading row with filter buttons; numbers get thousands separators and columns fit their contents. Cells can be formulas and columns can have formats (see below). |
 | `write_docx` | Creates a new `.docx` from `blocks`, with no template: `heading` (level 1 to 3), `paragraph` (`\n` is a line break), `bullets`, `numbered` (each list starts at 1) and `table` (`header`, `rows` and an optional bold `footer` row such as a total, all of text or numbers; a short row is padded, a longer one refused; numbers and text like `"520,000,000"` are right-aligned, numbers written as given). A4, Arial, Word's Heading 1 to 3 styles, and a bold shaded table header row that repeats on each page. No other formatting and no images. |
 | `fill_docx` | Replaces `{{name}}` placeholders in a `.docx` and saves a new file (see Placeholder names below). A line break (`\n`) in a value becomes a line break in Word; other control characters are refused. |
+| `fill_pptx` | Takes a `.pptx` `template`, a new `.pptx` `output` and `values` (name to text or number), replaces the `{{name}}` placeholders in slide text, table cells, group shapes and speaker notes, and saves a new file; an existing `output` is refused. The same names, values and refusals as `fill_docx` (see Placeholder names below): every placeholder needs a value and every value a placeholder, and the message names the ones that do not match. A placeholder split across runs still works and takes the formatting of the run where it starts; a `\n` in a value becomes a line break (`a:br`) with that formatting. Slide layouts and masters are left as they are, and every other part is copied unchanged. A placeholder in a place the tool does not fill (alt text, a link address, a chart, a date field) is refused, as is a signed deck. Rows are not repeated. `read_pptx` shows where the fields are. |
 | `read_docx` | Read-only. Returns the text of a `.docx` as `parts` of `{part, text}`: the body, then each header and footer (empty ones left out). One line per paragraph, a line break as `\n`, a tab as `\t`, each table row as one line with its cells joined by ` | `, and `{{placeholders}}` as written even when Word split them across runs. No formatting, pictures, footnotes or comments. Text is cut at 200,000 characters, with `"truncated": true`. Use it to see where a template's fields sit and to check a filled file. |
 | `docx_fields` | Read-only. Takes the template `path` and lists the `{{placeholders}}` of a `.docx` template, so the agent knows which values to ask for: `fields` (outside the item row) and, when a table row holds item placeholders, `item_fields`. Names appear once, in the order first seen in the body, then headers and footers. It refuses the same broken templates `fill_docx` refuses. |
 | `quotation` | Takes a customer name and 1 to 50 items (SKU and quantity), finds each exact SKU in a price list, fills a `.docx` template with one table row per item and writes a draft reply (`.txt`) from a reply template (`.txt`). |
@@ -27,9 +29,9 @@ to `.csv` files only (it is an error for an `.xlsx`). Text read as
 `windows-1258` is returned in composed form (NFC), like names elsewhere in the
 plugin. A byte the code page leaves undefined is refused.
 
-An `.xlsx` or `.docx` that cannot be opened is answered by what its bytes show:
+An `.xlsx`, `.docx` or `.pptx` that cannot be opened is answered by what its bytes show:
 a file that is cut off (an interrupted download or copy), a password-protected
-file or an old-format file renamed (Excel and Word store both in the same
+file or an old-format file renamed (Excel, Word and PowerPoint store both in the same
 older container), or anything else that is not a readable Office file. Each
 message says what to do.
 
@@ -78,7 +80,8 @@ spaces, `_` or `-` between them: `{{Date}}`, `{{contact name}}`, `{{Order_ID}}`,
 there, capitals included; `Date` and `date` are different fields and are not
 merged. How an accent is stored does not matter: `ê` as one character or as `e` plus a combining mark is the same name, and `docx_fields` lists the one-character form. Two keys that differ only in that are refused. A placeholder split across runs by Word still works, spaces included.
 `docx_fields` lists names in this form, and `fill_docx` accepts keys of this
-form only.
+form only. `fill_pptx` takes the same names in `values`; a message there says
+`slide 3` or `the notes of slide 3` where `fill_docx` says the body, a header or a footer.
 
 Anything else between `{{` and `}}` (for example `{{contact.name}}` or `{{}}`),
 an unclosed `{{` and a stray `}}` are refused. The message quotes the text, up
@@ -245,10 +248,10 @@ Not preserved or not supported:
 - Protected templates (editing restrictions), signed documents, tracked changes
   around a placeholder and embedded documents (`altChunk`) are refused. Remove
   the protection or accept the changes in Word, save a copy and try again.
-- Other formats (`.xlsm`, `.pdf`, PowerPoint) are refused, and the message names
+- Other formats (`.xlsm`, `.pptm`, `.pdf`) are refused, and the message names
   the types the tool takes, such as `Choose a .xlsx or .csv file.` An old `.xls`
-  (Excel 97–2003) or `.doc` (Word 97–2003) file is refused with a note to open it
-  in Excel or Numbers (Word or Pages), save it as `.xlsx` (`.docx`) and choose
+  (Excel 97–2003), `.doc` (Word 97–2003) or `.ppt` (PowerPoint 97–2003) file is refused with a note to open it
+  in Excel or Numbers (Word or Pages, PowerPoint or Keynote), save it as `.xlsx` (`.docx`, `.pptx`) and choose
   that file.
 
 ## Limits

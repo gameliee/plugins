@@ -44,11 +44,12 @@ export function strayBraces(text: string, where: string): Error | null {
   return null;
 }
 
-type Run = { open: number; start: number; end: number; attrs: Record<string, string>; name: string; text: string };
-type Edit = { from: number; to: number; text: string };
-type Fields = Record<string, string>;
+// `split` is what goes between two lines of a value that has a line break, when it is not the Word one.
+export type Run = { open: number; start: number; end: number; attrs: Record<string, string>; name: string; text: string; split?: string };
+export type Edit = { from: number; to: number; text: string };
+export type Fields = Record<string, string>;
+export type Match = { s: number; e: number; name: string };
 type Paragraph = { runs: Run[]; tracked: boolean; marks: string; breaks: number[]; rows: number[]; matches: Match[] };
-type Match = { s: number; e: number; name: string };
 
 // What a fill needs to remember across the parts of one document.
 type Fill = {
@@ -64,7 +65,7 @@ type Fill = {
 
 // The same fields with their names in composed form. Two names that differ only in how an accent
 // is stored are one name, and are refused.
-function composeNames(fields: Fields): Fields {
+export function composeNames(fields: Fields): Fields {
   const out: Fields = {};
   const given = new Map<string, string>();
   for (const [name, value] of Object.entries(fields)) {
@@ -76,20 +77,20 @@ function composeNames(fields: Fields): Fields {
   return out;
 }
 
-function checkFields(fields: Record<string, string>): void {
+export function checkFields(fields: Record<string, string>): void {
   for (const [name, value] of Object.entries(fields)) {
     if (placeholderName(name) !== name) throw new Error(`The field name ${quoted(name)} is not valid. Use letters, digits, spaces, _ or -, such as contact_name.`);
     if (typeof value !== "string") throw new Error(`The value for field "${name}" must be text.`);
     if (value.trim() === "") throw new Error(`The value for field "${name}" is empty. Fill it in and try again.`);
     if (value.length > MAX_VALUE) throw new Error(`The value for field "${name}" is longer than ${MAX_VALUE} characters.`);
-    // A line break (\n) is allowed. It becomes a line break in Word.
+    // A line break (\n) is allowed. It becomes a line break in the document.
     if (/[\x00-\x09\x0b-\x1f\x7f]/.test(value)) throw new Error(`The value for field "${name}" has a control character. Use plain text; a line break (\\n) is fine.`);
     if (value.includes("{{") || value.includes("}}")) throw new Error(`The value for field "${name}" contains "{{" or "}}", which looks like a placeholder.`);
   }
 }
 
 // The edits that put one set of values into one paragraph's runs.
-function paragraphEdits({ runs, matches }: Paragraph, value: (name: string) => string): Edit[] {
+export function paragraphEdits({ runs, matches }: { runs: Run[]; matches: Match[] }, value: (name: string) => string): Edit[] {
   const edits: Edit[] = [];
   let a = 0;
   for (const run of runs) {
@@ -112,9 +113,9 @@ function paragraphEdits({ runs, matches }: Paragraph, value: (name: string) => s
     if (touched) {
       lines[lines.length - 1] += run.text.slice(pos - a);
       // Each later line is its own w:t after a w:br, in the same run so the formatting stays.
-      const split = `</${run.name}><${run.name.replace(/t$/, "br")}/><${run.name} xml:space="preserve">`;
+      const split = run.split ?? `</${run.name}><${run.name.replace(/t$/, "br")}/><${run.name} xml:space="preserve">`;
       edits.push({ from: run.start, to: run.end, text: lines.map(escape).join(split) });
-      if (/^\s|\s$/.test(lines[0]) && !("xml:space" in run.attrs)) {
+      if (run.split === undefined && /^\s|\s$/.test(lines[0]) && !("xml:space" in run.attrs)) {
         const at = run.open + 1 + run.name.length;
         edits.push({ from: at, to: at, text: ' xml:space="preserve"' });
       }
@@ -125,7 +126,7 @@ function paragraphEdits({ runs, matches }: Paragraph, value: (name: string) => s
 }
 
 // Edits never overlap, so applying them from the end keeps the earlier offsets valid.
-function apply(text: string, base: number, edits: Edit[]): string {
+export function apply(text: string, base: number, edits: Edit[]): string {
   edits.sort((x, y) => y.from - x.from || y.to - x.to);
   for (const e of edits) text = text.slice(0, e.from - base) + e.text + text.slice(e.to - base);
   return text;
@@ -341,7 +342,7 @@ export function docxFields(bytes: Uint8Array, itemNames: string[]): { fields: st
   return fill.itemRows ? { fields: [...fill.used], item_fields: [...fill.rowUsed] } : { fields: [...fill.used] };
 }
 
-const MAX_TEXT = 200000;
+export const MAX_TEXT = 200000;
 
 // The plain text of one part: a line per paragraph, a table row per line with its cells joined by
 // " | ", a line break as \n and a tab as \t. Text deleted by a tracked change and the fallback copy

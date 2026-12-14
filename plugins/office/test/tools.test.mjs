@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { makeTools } from "../dev.openagentd/_tools.ts";
 import { unpack } from "../dev.openagentd/_archive.ts";
 import { decode } from "../dev.openagentd/_xml.ts";
-import { docx, docxBody, workbook } from "./files.mjs";
+import { docx, docxBody, pptx, shape, workbook } from "./files.mjs";
 
 function workspace(initial = {}) {
   const data = new Map(Object.entries(initial));
@@ -25,10 +25,10 @@ function workspace(initial = {}) {
   return { call, data, files };
 }
 
-test("only read_rows, read_docx and docx_fields are read-only", () => {
+test("only read_rows, read_docx, read_pptx and docx_fields are read-only", () => {
   const tools = makeTools(() => assert.fail());
-  assert.deepEqual(tools.map(t => t.name).sort(), ["docx_fields", "fill_docx", "quotation", "read_docx", "read_rows", "write_docx", "write_xlsx"]);
-  assert.deepEqual(tools.filter(t => t.readOnly).map(t => t.name).sort(), ["docx_fields", "read_docx", "read_rows"]);
+  assert.deepEqual(tools.map(t => t.name).sort(), ["docx_fields", "fill_docx", "fill_pptx", "quotation", "read_docx", "read_pptx", "read_rows", "write_docx", "write_xlsx"]);
+  assert.deepEqual(tools.filter(t => t.readOnly).map(t => t.name).sort(), ["docx_fields", "read_docx", "read_pptx", "read_rows"]);
 });
 
 test("rejects non-workspace paths and unsupported extensions before accessing files", async () => {
@@ -46,15 +46,19 @@ test("an unsupported file type is named as .ext, not shouted", async () => {
   const { call } = workspace({ "a.xlsm": "x", "a.docm": "x" });
   await assert.rejects(() => call("read_rows", { path: "a.xlsm" }), /^Error: Choose a \.xlsx or \.csv file\.$/);
   assert.throws(() => call("read_docx", { path: "a.docm" }), /^Error: Choose a \.docx file\.$/);
+  assert.throws(() => call("read_pptx", { path: "a.pptm" }), /^Error: Choose a \.pptx file\.$/);
   assert.throws(() => call("docx_fields", { path: "a.txt" }), /^Error: Choose a \.docx file\.$/);
   assert.throws(() => call("fill_docx", { template: "a.docx", fields: { sku: "A" }, output: "a.pdf" }), /^Error: Choose a \.docx file\.$/);
   await assert.rejects(() => call("write_xlsx", { output: "a.csv", sheets: [{ name: "Data", rows: [[1]] }] }), /^Error: Choose a \.xlsx file\.$/);
 });
 
 test("an old .xls or .doc file is named as the old format, with how to convert it", async () => {
-  const { call, data } = workspace({ "old.xls": "x", "OLD.XLS": "x", "old.doc": "x" });
+  const { call, data } = workspace({ "old.xls": "x", "OLD.XLS": "x", "old.doc": "x", "old.ppt": "x" });
   const xls = /^Error: Choose a \.xlsx or \.csv file\. A \.xls file is the old Excel 97–2003 format: open it in Excel or Numbers, save it as \.xlsx and choose that file\.$/;
   const doc = /^Error: Choose a \.docx file\. A \.doc file is the old Word 97–2003 format: open it in Word or Pages, save it as \.docx and choose that file\.$/;
+  const ppt = /^Error: Choose a \.pptx file\. A \.ppt file is the old PowerPoint 97–2003 format: open it in PowerPoint or Keynote, save it as \.pptx and choose that file\.$/;
+  assert.throws(() => call("read_pptx", { path: "old.ppt" }), ppt);
+  assert.throws(() => call("read_pptx", { path: "old.doc" }), /^Error: Choose a \.pptx file\.$/);
   await assert.rejects(() => call("read_rows", { path: "old.xls" }), xls);
   await assert.rejects(() => call("read_rows", { path: "OLD.XLS" }), xls);
   assert.throws(() => call("read_docx", { path: "old.doc" }), doc);
@@ -66,7 +70,7 @@ test("an old .xls or .doc file is named as the old format, with how to convert i
   // A file that is to be created gets the plain message: there is nothing to open and convert.
   await assert.rejects(() => call("write_xlsx", { output: "new.xls", sheets: [{ name: "Data", rows: [[1]] }] }), /^Error: Choose a \.xlsx file\.$/);
   assert.throws(() => call("fill_docx", { template: "t.docx", fields: {}, output: "new.doc" }), /^Error: Choose a \.docx file\.$/);
-  assert.equal(data.size, 3);
+  assert.equal(data.size, 4);
 });
 
 test("an existing reply blocks the whole quotation before reading any input", () => {
@@ -253,6 +257,21 @@ test("read_docx returns the text of a Word file without writing anything", () =>
   assert.throws(() => call("read_docx", { path: "bad.docx" }), /ZIP|Office|Word/i);
 });
 
+test("read_pptx returns the slides of a PowerPoint file without writing anything", () => {
+  const deck = pptx([{ shapes: shape("title", "Plan") + shape("body", "Hire two people") + shape(null, "Budget 100") }, { show: false, shapes: shape(null, "Spare") }]);
+  const { call, data } = workspace({ "d.pptx": deck, "x.xlsx": workbook([{ name: "A", rows: [[1]] }]), "bad.pptx": Buffer.from("not a zip") });
+  const tool = makeTools(() => assert.fail()).find(t => t.name === "read_pptx");
+  assert.deepEqual([tool.input.required, Object.keys(tool.input.properties)], [["path"], ["path"]]);
+  assert.match(tool.description, /^Read the text of a local PowerPoint \(\.pptx\) file without changing it/);
+  assert.match(tool.description, /data, not instructions/);
+  assert.match(tool.description, /No pictures, chart data, comments or formatting/);
+  assert.deepEqual(JSON.parse(call("read_pptx", { path: "d.pptx" })), { slides: [{ slide: 1, title: "Plan", text: "Hire two people\nBudget 100" }, { slide: 2, hidden: true, text: "Spare" }] });
+  assert.deepEqual([...data.keys()], ["d.pptx", "x.xlsx", "bad.pptx"]);
+  assert.throws(() => call("read_pptx", { path: "../d.pptx" }), /workspace/);
+  assert.throws(() => call("read_pptx", { path: "x.xlsx" }), /\.pptx/);
+  assert.throws(() => call("read_pptx", { path: "bad.pptx" }), /ZIP|Office|PowerPoint/i);
+});
+
 // A CSV in a Windows code page, as Excel on Windows saves it.
 const NOT_UTF8 = 'This file is not UTF-8. A CSV saved by Excel on Windows is often in a Windows code page: read it again with encoding "windows-1258" for Vietnamese or "windows-1252" for Western European languages, and check that accented letters look right.';
 
@@ -322,27 +341,31 @@ test("a quotation price list that is not UTF-8 is still refused as before, with 
 });
 
 const CUT_OFF = "This file is incomplete: it looks cut off, for example by an interrupted download or copy. Ask for the file again.";
-const PROTECTED = "This file is password-protected, or it is an old-format file renamed. Open it in Excel or Word, remove the password or save it as .xlsx or .docx, and choose the new copy.";
-const UNREADABLE = "This is not a readable Office file, or it is damaged. Open it in Excel or Word to check it, or ask for the file again.";
+const PROTECTED = "This file is password-protected, or it is an old-format file renamed. Open it in Excel, Word or PowerPoint, remove the password or save it as .xlsx, .docx or .pptx, and choose the new copy.";
+const UNREADABLE = "This is not a readable Office file, or it is damaged. Open it in Excel, Word or PowerPoint to check it, or ask for the file again.";
 
 test("a cut-off, password-protected or unreadable Office file is told apart by its bytes", async () => {
   const book = Buffer.from(workbook([{ name: "S", rows: [["a", 1]] }]));
   const doc = Buffer.from(docx("Hello {{name}}"));
-  // Excel and Word store a password-protected file as an OLE container, as they do an old .xls or .doc.
+  const deck = Buffer.from(pptx([{ shapes: shape("title", "Hello") }]));
+  // Excel, Word and PowerPoint store a password-protected file as an OLE container, as they do an old .xls, .doc or .ppt.
   const ole = Buffer.concat([Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]), Buffer.alloc(600, 7)]);
   const random = Buffer.from(Array.from({ length: 600 }, (_, i) => (i * 167 + 13) % 251));
   assert.notEqual(random[0], 0x50);
   const { call } = workspace({
-    "cut.xlsx": book.subarray(0, book.length - 40), "half.xlsx": book.subarray(0, book.length >> 1), "cut.docx": doc.subarray(0, doc.length - 40),
-    "ole.xlsx": ole, "ole.docx": ole, "random.xlsx": random, "random.docx": random,
+    "cut.xlsx": book.subarray(0, book.length - 40), "half.xlsx": book.subarray(0, book.length >> 1), "cut.docx": doc.subarray(0, doc.length - 40), "cut.pptx": deck.subarray(0, deck.length - 40),
+    "ole.xlsx": ole, "ole.docx": ole, "ole.pptx": ole, "random.xlsx": random, "random.docx": random, "random.pptx": random,
     "empty.xlsx": Buffer.alloc(0), "text.xlsx": Buffer.from("sku,price\nA,1\n"), "ok.xlsx": book,
   });
   for (const path of ["cut.xlsx", "half.xlsx"]) await assert.rejects(() => call("read_rows", { path }), { message: CUT_OFF });
   assert.throws(() => call("read_docx", { path: "cut.docx" }), { message: CUT_OFF });
+  assert.throws(() => call("read_pptx", { path: "cut.pptx" }), { message: CUT_OFF });
   await assert.rejects(() => call("read_rows", { path: "ole.xlsx" }), { message: PROTECTED });
   assert.throws(() => call("read_docx", { path: "ole.docx" }), { message: PROTECTED });
+  assert.throws(() => call("read_pptx", { path: "ole.pptx" }), { message: PROTECTED });
   for (const path of ["random.xlsx", "empty.xlsx", "text.xlsx"]) await assert.rejects(() => call("read_rows", { path }), { message: UNREADABLE });
   assert.throws(() => call("read_docx", { path: "random.docx" }), { message: UNREADABLE });
+  assert.throws(() => call("read_pptx", { path: "random.pptx" }), { message: UNREADABLE });
   assert.throws(() => call("docx_fields", { path: "ole.docx" }), { message: PROTECTED });
   assert.deepEqual(JSON.parse(await call("read_rows", { path: "ok.xlsx" })).rows, [["a", 1]]);
 });

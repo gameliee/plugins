@@ -2,7 +2,7 @@
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "office",
   "version": "0.1.0",
-  "description": "Read local spreadsheets, create Excel workbooks and Word documents and fill Word templates, including sales quotations. Originals stay in place.",
+  "description": "Read local spreadsheets, Word documents and PowerPoint decks, create Excel workbooks and Word documents and fill Word and PowerPoint templates, including sales quotations. Originals stay in place.",
   "license": "MIT",
   "extensions": {
     "dev.openagentd": {

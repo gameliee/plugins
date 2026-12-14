@@ -9,11 +9,11 @@ const MAX_PARTS = 1024;
 const LARGE_PART = 512 << 10;
 const LOCAL = 0x04034b50, CENTRAL = 0x02014b50, END = 0x06054b50;
 
-function check(ok: boolean): asserts ok {
-  if (!ok) throw Error('This is not a readable Office file, or it is damaged. Open it in Excel or Word to check it, or ask for the file again.');
+export function check(ok: boolean): asserts ok {
+  if (!ok) throw Error('This is not a readable Office file, or it is damaged. Open it in Excel, Word or PowerPoint to check it, or ask for the file again.');
 }
 
-// Excel and Word store a password-protected file in this container, as they do an old .xls or .doc.
+// Excel, Word and PowerPoint store a password-protected file in this container, as they do an old .xls, .doc or .ppt.
 const OLE_HEADER = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
 
 function limit(total: number) {
@@ -68,7 +68,7 @@ export function* unpackSteps(bytes: Uint8Array): Job<Map<string, Uint8Array>> {
   const u16 = (at: number) => view.getUint16(at, true);
   const u32 = (at: number) => view.getUint32(at, true);
   if (OLE_HEADER.every((byte, i) => bytes[i] === byte)) {
-    throw Error('This file is password-protected, or it is an old-format file renamed. Open it in Excel or Word, remove the password or save it as .xlsx or .docx, and choose the new copy.');
+    throw Error('This file is password-protected, or it is an old-format file renamed. Open it in Excel, Word or PowerPoint, remove the password or save it as .xlsx, .docx or .pptx, and choose the new copy.');
   }
   let end = bytes.length - 22, sawEnd = false;
   const earliest = Math.max(0, end - 65535);
