@@ -1,13 +1,13 @@
 ---
 name: office
-description: Read selected XLSX or CSV rows, read the text of a DOCX, create a new XLSX, fill a DOCX template, or draft a local quotation of one or several products from a customer's email and a price list. Use for local Office files, not cloud documents.
+description: Read selected XLSX or CSV rows, read the text of a DOCX, create a new XLSX, write a new DOCX from text, fill a DOCX template, or draft a local quotation of one or several products from a customer's email and a price list. Use for local Office files, not cloud documents.
 ---
 
 # Local Office files
 
 Use `mcp` with `server: "office"`. Search with an empty query for the tool
 schemas, then call the requested tool. Use it when the user asks, in plain
-words, to read a spreadsheet, make a workbook, fill a Word template or prepare
+words, to read a spreadsheet, make a workbook, write a Word document, fill a Word template or prepare
 a quotation from a customer's request and a price list. Do not use it for Google Docs,
 Sheets or any cloud file.
 
@@ -64,6 +64,16 @@ say which file holds the result, and leave the original unchanged.
     show the calculation in your reply so the user can check it. Totals and
     other columns may still be formulas.
   - Do not use it to recreate a formatted workbook.
+- `write_docx`: create a new Word document with no template (minutes, a short
+  report, a letter). `blocks` is a list of `{type: "heading", level: 1-3, text}`,
+  `{type: "paragraph", text}`, `{type: "bullets", items}`, `{type: "numbered",
+  items}` and `{type: "table", header, rows, footer?}` (`footer` is one bold row, such as a
+  Total). Write the title as a level 1
+  heading and use `\n` for a line break; rows may hold text or numbers (numbers
+  are right-aligned and written as given, so pass money as text such as
+  `"1.200.000 ₫"` if it needs separators; text like `"520,000,000"` is
+  right-aligned too). There is no bold, colour or image. Check
+  the result with `read_docx`. Use `fill_docx` when the user has a template.
 - `fill_docx`: give `fields` as names without braces and literal text values.
   A name is letters, digits and single spaces, `_` or `-` between them, such as
   `Date`, `contact name` or `Order_ID`; letters from any language, accents

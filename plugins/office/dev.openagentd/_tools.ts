@@ -1,5 +1,6 @@
 import type { ToolDef, WorkspaceFiles } from "openagentd";
 import { docxFields, docxText, fillDocx } from "./_docx.ts";
+import { writeDocx } from "./_docx_write.ts";
 import { ITEM_FIELDS, quote } from "./_quote.ts";
 import { finish, finishLater } from "./_job.ts";
 import { ENCODINGS, type Encoding } from "./_codepage.ts";
@@ -128,6 +129,34 @@ export function makeTools(decodeBase64: (s: string) => Uint8Array, newPause: () 
     async run({ output, sheets }, { files }) {
       const save = newFile(files, output, "xlsx");
       return JSON.stringify({ output: save(await finishLater(writeXlsxSteps(sheets), newPause())) });
+    },
+  }, {
+    name: "write_docx",
+    description: "Create a new local Word document from scratch, without a template, saved at `output` (the new file's path; this tool has no `path` input): meeting minutes, a short report, a letter. The document is built from `blocks` in order: headings (levels 1 to 3), paragraphs, bullet lists, numbered lists and tables. It is A4 with Arial text, which shows Vietnamese correctly; headings use Word's Heading 1 to 3 styles, each numbered list starts at 1, and a table has a bold shaded header row that repeats on each page. There is no other formatting and no pictures. Writes a new file only; never replace an existing file by other means. Use fill_docx for a template.",
+    input: input({
+      output: text("New .docx path in this workspace."),
+      blocks: {
+        description: "1 to 2000 blocks, in the order they appear in the document.",
+        type: "array", minItems: 1, maxItems: 2000,
+        items: {
+          oneOf: [
+            input({ type: { type: "string", enum: ["heading"] }, level: { type: "integer", enum: [1, 2, 3], description: "1 for the title or a main section, 2 or 3 for lower levels." }, text: text("Heading text on one line.") }, ["type", "level", "text"]),
+            input({ type: { type: "string", enum: ["paragraph"] }, text: text("Paragraph text, up to 10,000 characters. A line break (\\n) becomes a line break in Word; other control characters are refused.") }, ["type", "text"]),
+            input({ type: { type: "string", enum: ["bullets"] }, items: { type: "array", minItems: 1, maxItems: 200, items: { type: "string" }, description: "The bullet texts, 1 to 200." } }, ["type", "items"]),
+            input({ type: { type: "string", enum: ["numbered"] }, items: { type: "array", minItems: 1, maxItems: 200, items: { type: "string" }, description: "The numbered texts, 1 to 200. Each numbered block starts again at 1." } }, ["type", "items"]),
+            input({
+              type: { type: "string", enum: ["table"] },
+              header: { type: "array", minItems: 1, maxItems: 20, items: { type: "string" }, description: "Column headings, 1 to 20." },
+              rows: { type: "array", maxItems: 1000, description: "Rows of cells, each text or a number. A row with fewer cells than the header is padded; a longer row is refused. Numbers are written as given and right-aligned, so format a price or a date as text if it needs separators; text such as \"520,000,000\", \"1.150\" or \"12,75%\" is right-aligned like a number, and so is the heading of a column that holds only such values.", items: { type: "array", items: { type: ["string", "number"] } } },
+              footer: { type: "array", description: "Optional last row, such as a Total: cells as in a row (padded if short, refused if longer than the header), written bold under a heavier line, once, at the end of the table.", items: { type: ["string", "number"] } },
+            }, ["type", "header", "rows"]),
+          ],
+        },
+      },
+    }, ["output", "blocks"]),
+    run({ output, blocks }, { files }) {
+      const save = newFile(files, output, "docx");
+      return JSON.stringify({ output: save(writeDocx(blocks)) });
     },
   }, {
     name: "fill_docx",

@@ -1,6 +1,6 @@
 # office
 
-Reads rows from local XLSX and CSV files, creates new XLSX workbooks, fills
+Reads rows from local XLSX and CSV files, creates new XLSX workbooks and DOCX documents, fills
 `{{placeholder}}` text in a DOCX template, and builds a draft quotation of one
 or several products from a customer name, a list of items and a price list. Everything happens on files in the session's
 workspace. The plugin never sends email and never writes to any remote service.
@@ -9,6 +9,7 @@ workspace. The plugin never sends email and never writes to any remote service.
 | --- | --- |
 | `read_rows` | Returns up to 5,000 rows from an `.xlsx` or `.csv`. A CSV is read as UTF-8; one saved by Excel on Windows in a code page needs `encoding` (see below). A formula cell comes back as `{"formula": "SUM(C2:C4)"}`, with `"value"` (the result stored in the file, which `write_xlsx` and Excel both save) when the file has one; nothing is calculated. A date cell comes back as `YYYY-MM-DD` text (with a time, `YYYY-MM-DDThh:mm:ss`; a time alone, `hh:mm:ss`). For `.xlsx` it also returns `sheets`, the worksheet names in workbook order, with `hidden: true` on hidden ones. |
 | `write_xlsx` | Creates a new `.xlsx` with 1 to 20 sheets, each `{name, rows, formats?}`. Text stays text, even if it starts with `=`. A first row of text becomes a dark, frozen heading row with filter buttons; numbers get thousands separators and columns fit their contents. Cells can be formulas and columns can have formats (see below). |
+| `write_docx` | Creates a new `.docx` from `blocks`, with no template: `heading` (level 1 to 3), `paragraph` (`\n` is a line break), `bullets`, `numbered` (each list starts at 1) and `table` (`header`, `rows` and an optional bold `footer` row such as a total, all of text or numbers; a short row is padded, a longer one refused; numbers and text like `"520,000,000"` are right-aligned, numbers written as given). A4, Arial, Word's Heading 1 to 3 styles, and a bold shaded table header row that repeats on each page. No other formatting and no images. |
 | `fill_docx` | Replaces `{{name}}` placeholders in a `.docx` and saves a new file (see Placeholder names below). A line break (`\n`) in a value becomes a line break in Word; other control characters are refused. |
 | `read_docx` | Read-only. Returns the text of a `.docx` as `parts` of `{part, text}`: the body, then each header and footer (empty ones left out). One line per paragraph, a line break as `\n`, a tab as `\t`, each table row as one line with its cells joined by ` | `, and `{{placeholders}}` as written even when Word split them across runs. No formatting, pictures, footnotes or comments. Text is cut at 200,000 characters, with `"truncated": true`. Use it to see where a template's fields sit and to check a filled file. |
 | `docx_fields` | Read-only. Takes the template `path` and lists the `{{placeholders}}` of a `.docx` template, so the agent knows which values to ask for: `fields` (outside the item row) and, when a table row holds item placeholders, `item_fields`. Names appear once, in the order first seen in the body, then headers and footers. It refuses the same broken templates `fill_docx` refuses. |
@@ -224,6 +225,7 @@ Preserved:
 
 Not preserved or not supported:
 
+- `write_docx` makes a plain document from the five block types: no bold or italic runs, links, images, page numbers, headers or footers, and it does not edit an existing file.
 - `write_xlsx` makes a plain workbook: formulas, number formats and a heading
   row, but no colours, charts or merged cells. It does not edit an existing
   workbook. A title row above the heading is not supported: the first row is
