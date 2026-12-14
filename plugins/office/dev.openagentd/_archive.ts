@@ -10,8 +10,11 @@ const LARGE_PART = 512 << 10;
 const LOCAL = 0x04034b50, CENTRAL = 0x02014b50, END = 0x06054b50;
 
 function check(ok: boolean): asserts ok {
-  if (!ok) throw Error('Damaged or unsupported Office file. Save an unencrypted copy and try again.');
+  if (!ok) throw Error('This is not a readable Office file, or it is damaged. Open it in Excel or Word to check it, or ask for the file again.');
 }
+
+// Excel and Word store a password-protected file in this container, as they do an old .xls or .doc.
+const OLE_HEADER = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
 
 function limit(total: number) {
   if (total > MAX_EXPANDED) throw Error('This file expands beyond 32 MiB. Try a smaller copy.');
@@ -64,9 +67,20 @@ export function* unpackSteps(bytes: Uint8Array): Job<Map<string, Uint8Array>> {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
   const u16 = (at: number) => view.getUint16(at, true);
   const u32 = (at: number) => view.getUint32(at, true);
-  let end = bytes.length - 22;
+  if (OLE_HEADER.every((byte, i) => bytes[i] === byte)) {
+    throw Error('This file is password-protected, or it is an old-format file renamed. Open it in Excel or Word, remove the password or save it as .xlsx or .docx, and choose the new copy.');
+  }
+  let end = bytes.length - 22, sawEnd = false;
   const earliest = Math.max(0, end - 65535);
-  while (end >= earliest && (u32(end) !== END || end + 22 + u16(end + 20) !== bytes.length)) end--;
+  for (; end >= earliest; end--) {
+    if (u32(end) !== END) continue;
+    sawEnd = true;
+    if (end + 22 + u16(end + 20) === bytes.length) break;
+  }
+  // A ZIP with no end record at all lost its tail.
+  if (!sawEnd && bytes.length >= 4 && u32(0) === LOCAL) {
+    throw Error('This file is incomplete: it looks cut off, for example by an interrupted download or copy. Ask for the file again.');
+  }
   check(end >= earliest && u32(end + 4) === 0);
   const count = u16(end + 10), directory = u32(end + 16);
   check(count > 0 && count <= MAX_PARTS && u16(end + 8) === count && directory + u32(end + 12) === end);

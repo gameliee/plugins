@@ -110,9 +110,10 @@ test('date columns store real dates; invalid dates are refused with the cell', (
   assert.match(xfs[dateStyle], /numFmtId="(\d+)"/)
   const id = /numFmtId="(\d+)"/.exec(xfs[dateStyle])[1]
   assert.match(styles, new RegExp(`<numFmt numFmtId="${id}" formatCode="yyyy-mm-dd"/>`))
-  // Percent keeps the fraction and shows 0%; text stays text, a number becomes its digits.
+  // Percent keeps the fraction; the column needs one decimal for 0.255. Text stays text, a number becomes its digits.
   const percent = /<c r="B2" s="(\d+)"><v>0.1<\/v>/.exec(sheet)[1]
-  assert.match(xfs[percent], /numFmtId="9"/)
+  assert.match(xfs[percent], /numFmtId="166"/)
+  assert.match(styles, /<numFmt numFmtId="166" formatCode="0\.0%"\/>/)
   assert.match(sheet, /<c r="C2" s="\d+" t="inlineStr"><is><t xml:space="preserve">007<\/t>/)
   assert.match(sheet, /<c r="C3" s="\d+" t="inlineStr"><is><t xml:space="preserve">12<\/t>/)
   assert.deepEqual(readRows(writeXlsx([{ name: 'D', rows: [['2026-12-01', '1900-03-01', '9999-12-31']], formats: ['date', 'date', 'date'] }]), 'xlsx'), [['2026-12-01', '1900-03-01', '9999-12-31']])
@@ -202,4 +203,83 @@ test('read_rows output can be written back: dates are YYYY-MM-DD text and formul
   rows[1][2].value = 999
   await call('write_xlsx', { output: 'b.xlsx', sheets: [{ name: 'S', rows, formats: ['date'] }] })
   assert.deepEqual(JSON.parse(await call('read_rows', { path: 'b.xlsx' })).rows, [['Day', 'n', 'twice'], ['2026-12-01', 4, { formula: 'B2*2', value: 8 }]])
+})
+
+// The number format code a written cell shows with, from styles.xml.
+const formatCode = (parts, ref) => {
+  const sheet = text(parts, 'xl/worksheets/sheet1.xml'), styles = text(parts, 'xl/styles.xml')
+  const xfs = [...styles.match(/<cellXfs[^>]*>(.*)<\/cellXfs>/s)[1].matchAll(/<xf [^>]*>/g)].map(m => m[0])
+  const style = new RegExp(`<c r="${ref}" s="(\\d+)"`).exec(sheet)[1]
+  const id = /numFmtId="(\d+)"/.exec(xfs[style])[1]
+  const custom = new RegExp(`<numFmt numFmtId="${id}" formatCode="([^"]*)"`).exec(styles)
+  return custom ? custom[1] : { 9: '0%', 10: '0.00%' }[id]
+}
+
+test('a percent column shows as many decimals as its values need, up to two', () => {
+  const cases = [
+    [[0.1, 0.08], '0%'],
+    [[0.025, 0.1], '0.0%'],
+    [[0.1275], '0.00%'],
+    [[0.07], '0%'],
+    [[0.123456], '0.00%'],
+    [[0.1, 0.1275, 0.025], '0.00%'],
+    [[0, 1.5], '0%'],
+  ]
+  for (const [values, code] of cases) {
+    const bytes = one([['Rate'], ...values.map(value => [value])], ['percent'])
+    const parts = unpack(bytes)
+    values.forEach((_, i) => assert.equal(formatCode(parts, `A${i + 2}`), code, `${values} row ${i + 2}`))
+    assert.deepEqual(readRows(bytes, 'xlsx'), [['Rate'], ...values.map(value => [value])])
+  }
+})
+
+test('percent decimals follow each column, text and formula results', () => {
+  const rows = [['A', 'B', 'C'], [0.1, 0.025, 0.1], [0.2, 'n/a', { formula: 'A2/8' }], [{ formula: 'A2*0.5' }, 0.1, null]]
+  const parts = unpack(one(rows, ['percent', 'percent', 'percent']))
+  // A: the literals are whole percents and A2*0.5 is 5%; C: A2/8 = 0.0125 needs two decimals.
+  for (const ref of ['A2', 'A3', 'A4']) assert.equal(formatCode(parts, ref), '0%')
+  for (const ref of ['B2', 'B4']) assert.equal(formatCode(parts, ref), '0.0%')
+  for (const ref of ['C2', 'C3']) assert.equal(formatCode(parts, ref), '0.00%')
+  // A formula whose result is unknown is left out of the choice but still gets the column's format.
+  const open = unpack(one([['Rate'], [0.025], [{ formula: '1/0' }]], ['percent']))
+  assert.equal(formatCode(open, 'A2'), '0.0%')
+})
+
+test('a sheet with a heading row and data gets an autoFilter over every used column, after sheetData', () => {
+  const rows = [['A', 'B', 'C', 'D'], ...Array.from({ length: 12 }, (_, i) => [i, 'x', 1]), [1, 2, 3, 4]]
+  const sheet = text(unpack(one(rows)), 'xl/worksheets/sheet1.xml')
+  assert.match(sheet, /<\/sheetData><autoFilter ref="A1:D14"\/><\/worksheet>$/)
+  assert.equal(sheet.match(/<autoFilter /g).length, 1)
+})
+
+test('no autoFilter for a sheet with only a heading row, or with no heading row', () => {
+  const parts = unpack(writeXlsx([
+    { name: 'Only', rows: [['a', 'b']] },
+    { name: 'Numbers', rows: [[1, 2], [3, 4]] },
+  ]))
+  assert.doesNotMatch(text(parts, 'xl/worksheets/sheet1.xml'), /autoFilter/)
+  assert.doesNotMatch(text(parts, 'xl/worksheets/sheet2.xml'), /autoFilter/)
+  assert.doesNotMatch(text(parts, 'xl/workbook.xml'), /definedName/)
+})
+
+test('the _FilterDatabase name quotes the sheet and escapes an apostrophe and an ampersand', () => {
+  const book = text(unpack(writeXlsx([{ name: "Bob's & Co", rows: [['a', 'b'], [1, 2], [3, 4]] }])), 'xl/workbook.xml')
+  assert.match(book, /<sheets>.*<\/sheets><definedNames><definedName name="_xlnm\._FilterDatabase" localSheetId="0" hidden="1">&apos;Bob&apos;&apos;s &amp; Co&apos;!\$A\$1:\$B\$3<\/definedName><\/definedNames>/)
+})
+
+test('each sheet with a filter has its own _FilterDatabase name and the right localSheetId', () => {
+  const parts = unpack(writeXlsx([
+    { name: 'One', rows: [['a'], [1]] },
+    { name: 'Plain', rows: [[1, 2]] },
+    { name: 'Three', rows: [['a', 'b', 'c'], [1, 2, 3], [4, 5, 6]], formats: [null, null, null] },
+  ]))
+  const book = text(parts, 'xl/workbook.xml')
+  assert.deepEqual(book.match(/<definedName [^>]*>[^<]*<\/definedName>/g), [
+    '<definedName name="_xlnm._FilterDatabase" localSheetId="0" hidden="1">&apos;One&apos;!$A$1:$A$2</definedName>',
+    '<definedName name="_xlnm._FilterDatabase" localSheetId="2" hidden="1">&apos;Three&apos;!$A$1:$C$3</definedName>',
+  ])
+  assert.match(text(parts, 'xl/worksheets/sheet1.xml'), /<autoFilter ref="A1:A2"\/>/)
+  assert.doesNotMatch(text(parts, 'xl/worksheets/sheet2.xml'), /autoFilter/)
+  assert.match(text(parts, 'xl/worksheets/sheet3.xml'), /<autoFilter ref="A1:C3"\/>/)
+  assert.match(book, /<\/definedNames><calcPr|<\/definedNames><\/workbook>/)
 })

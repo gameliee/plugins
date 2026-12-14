@@ -1,3 +1,4 @@
+import { decodeCodePage, ENCODINGS, type Encoding } from './_codepage.ts'
 import { decode, encode, escape, parse, parseSteps } from './_xml.ts'
 import { packSteps, unpackSteps } from './_archive.ts'
 import { parseFormula } from './_formula.ts'
@@ -10,7 +11,7 @@ export type Cell = string | number | boolean | null | { formula: string, value?:
 // requireSheet: for an XLSX with several visible worksheets, refuse to guess; the caller must name one.
 // onSheets: receives the workbook's worksheets in order (XLSX only); hidden is set only for hidden ones.
 export type SheetName = { name: string, hidden?: true }
-type Selection = { sheet?: string, start?: number, count?: number, requireSheet?: boolean, onSheets?: (sheets: SheetName[]) => void }
+type Selection = { sheet?: string, start?: number, count?: number, requireSheet?: boolean, encoding?: Encoding, onSheets?: (sheets: SheetName[]) => void }
 
 const maxRows = 5000
 const maxCells = 100_000
@@ -27,14 +28,16 @@ const mime = 'application/vnd.openxmlformats-officedocument.spreadsheetml'
 
 // Cell styles in the stylesheet written by writeXlsx.
 const HEADING = 1, WHOLE = 2, DECIMAL = 3, PERCENT = 4, DATE = 5, TEXT = 6, NUMBER = 7
+// A percent cell uses the style with 0, 1 or 2 decimals, whichever its column needs (see percentDecimals).
+const PERCENTS = [PERCENT, 8, 9]
 
 const stylesXml = `<styleSheet xmlns="${spreadsheet}">
-  <numFmts count="2"><numFmt numFmtId="164" formatCode="yyyy-mm-dd"/><numFmt numFmtId="165" formatCode="#,##0.00"/></numFmts>
+  <numFmts count="4"><numFmt numFmtId="164" formatCode="yyyy-mm-dd"/><numFmt numFmtId="165" formatCode="#,##0.00"/><numFmt numFmtId="166" formatCode="0.0%"/><numFmt numFmtId="167" formatCode="0.00%"/></numFmts>
   <fonts count="2"><font><sz val="11"/><color rgb="FF1F2A30"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font></fonts>
   <fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF1F2A30"/><bgColor indexed="64"/></patternFill></fill></fills>
   <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
   <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
-  <cellXfs count="8"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/><xf numFmtId="3" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="4" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="9" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="49" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="165" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs>
+  <cellXfs count="10"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/><xf numFmtId="3" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="4" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="9" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="49" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="165" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="166" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="167" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs>
   <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
 </styleSheet>`
 
@@ -72,10 +75,21 @@ function checkSheetName(name: unknown): string {
   return name
 }
 
-// A written cell: its XML (for a formula, a function of the calculated result, which may be missing), the length
-// of the XML without a result, its width in characters, and what _calc.ts sees in it: the value, null for an
-// empty cell, or the formula.
-type Written = { xml: string | ((result?: Value) => string), size: number, width: number, calc: Value | null | Formula }
+// A written cell: its XML (for a formula, a function of the calculated result, which may be missing; for a
+// percent cell, also of the decimals its column shows), the length of the XML without a result, its width in
+// characters, and what _calc.ts sees in it: the value, null for an empty cell, or the formula.
+type Written = { xml: string | ((result: Value | undefined, decimals: number) => string), size: number, width: number, calc: Value | null | Formula }
+
+// The decimals (0, 1 or 2) that show a fraction as a percent: 0.07 needs none, 0.025 one, 0.1275 two, and
+// anything finer is shown with two. The tolerance absorbs float noise (0.07 * 100 is 7.000000000000001).
+const percentDecimals = (fraction: number) => {
+  const percent = fraction * 100
+  for (let decimals = 0; decimals < 2; decimals++) {
+    const scaled = percent * 10 ** decimals
+    if (Math.abs(scaled - Math.round(scaled)) < 1e-7 * Math.max(1, Math.abs(scaled))) return decimals
+  }
+  return 2
+}
 
 // The number of characters in a line of text (a character outside the BMP counts once).
 const characters = (line: string) => /[\ud800-\udfff]/.test(line) ? [...line].length : line.length
@@ -94,14 +108,16 @@ function cellXml(value: Cell, ref: string, sheet: string, format: Format | null,
     try { parsed = parseFormula(value.formula, sheets) } catch (error) {
       throw Error(`Cell ${at(ref, sheet)} has a formula that is not allowed: ${(error as Error).message}. Use only numbers, cell references, + - * / ^ & comparisons, and SUM, SUMIF, SUMIFS, COUNT, COUNTA, COUNTIF, COUNTIFS, AVERAGE, AVERAGEIF, MIN, MAX, ROUND, ROUNDUP, ROUNDDOWN, ABS, IF, IFERROR, AND, OR, NOT.`)
     }
-    const style = { number: NUMBER, integer: WHOLE, money: WHOLE, percent: PERCENT, date: DATE }[format as string] ?? 0
+    const fixed = { number: NUMBER, integer: WHOLE, money: WHOLE, date: DATE }[format as string] ?? 0
     const f = `<f>${escape(parsed.text)}</f>`
-    const bare = `${open(style)}>${f}</c>`
-    const xml = (result?: Value) => typeof result === 'number' ? `${open(style)}>${f}<v>${result}</v></c>`
-      : typeof result === 'boolean' ? `${open(style)} t="b">${f}<v>${Number(result)}</v></c>`
-      : typeof result === 'string' ? `${open(style)} t="str">${f}<v>${escape(result)}</v></c>`
-      : bare
-    return { xml, size: bare.length, width: 12, calc: { ast: parsed.ast } }
+    const xml = (result: Value | undefined, decimals: number) => {
+      const style = format === 'percent' ? PERCENTS[decimals] : fixed
+      return typeof result === 'number' ? `${open(style)}>${f}<v>${result}</v></c>`
+        : typeof result === 'boolean' ? `${open(style)} t="b">${f}<v>${Number(result)}</v></c>`
+        : typeof result === 'string' ? `${open(style)} t="str">${f}<v>${escape(result)}</v></c>`
+        : `${open(style)}>${f}</c>`
+    }
+    return { xml, size: xml(undefined, 0).length, width: 12, calc: { ast: parsed.ast } }
   }
   if (typeof value === 'boolean') return plain(`${open(0)} t="b"><v>${Number(value)}</v></c>`, 5, value)
   if (format === 'date') {
@@ -115,11 +131,16 @@ function cellXml(value: Cell, ref: string, sheet: string, format: Format | null,
       if ((format === 'integer' || format === 'money') && !Number.isInteger(value)) {
         throw Error(`Cell ${at(ref, sheet)} is ${value}, but ${format} columns show whole numbers. Round it, or use the number format.`)
       }
-      const style = format === 'percent' ? PERCENT : format === 'integer' || format === 'money' ? WHOLE
+      const style = format === 'integer' || format === 'money' ? WHOLE
         : Number.isInteger(value) ? WHOLE : format === 'number' ? NUMBER : DECIMAL
       // Width: the digits, a thousands separator for each group of three, and any sign or decimals.
       const digits = String(Math.trunc(Math.abs(value))).length
-      return plain(`${open(style)}><v>${value}</v></c>`, String(value).length + Math.floor((digits - 1) / 3), value)
+      const width = String(value).length + Math.floor((digits - 1) / 3)
+      if (format === 'percent') {
+        const xml = (_: Value | undefined, decimals: number) => `${open(PERCENTS[decimals])}><v>${value}</v></c>`
+        return { xml, size: xml(undefined, 0).length, width, calc: value }
+      }
+      return plain(`${open(style)}><v>${value}</v></c>`, width, value)
     }
   }
   if (typeof value === 'string' && value.length <= 32767) {
@@ -146,7 +167,7 @@ export function* writeXlsxSteps(sheets: SheetInput[]): Job<Uint8Array> {
   if (unique.size !== names.length) throw Error('Sheet names must be unique, ignoring capitals.')
   let count = 0, size = 0, total = 0, formulas = false, pending = 0
   const grids: Grid[] = []
-  const layouts = []
+  const layouts: { view: string, filter: string, cols: string[], data: { number: number, cells: Written[] }[], formats?: (Format | null)[] }[] = []
   for (const { name, rows, formats } of sheets) {
     if (!Array.isArray(rows) || !rows.length) throw Error(`Sheet "${name}" needs rows: a list with at least one row.`)
     if ((total += rows.length) > maxRows) throw Error('Supply at most 5,000 rows in total.')
@@ -184,10 +205,22 @@ export function* writeXlsxSteps(sheets: SheetInput[]): Job<Uint8Array> {
     const view = heading
       ? '<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>'
       : ''
-    layouts.push({ view, cols, data })
+    layouts.push({ view, filter: heading && rows.length > 1 ? `A1:${columnLetters(columns)}${rows.length}` : '', cols, data, formats })
   }
   yield
   const results = calculate(names.map((name, i) => ({ name, rows: grids[i] })))
+  // The decimals of each percent column: the most any of its numbers needs, a formula counting by its result.
+  const decimals = grids.map((grid, i) => {
+    const needed: number[] = []
+    for (const row of grid) {
+      row.forEach((calc, j) => {
+        if (layouts[i].formats?.[j] !== 'percent') return
+        const value = typeof calc === 'object' && calc !== null ? results.get(calc as Formula) : calc
+        if (typeof value === 'number') needed[j] = Math.max(needed[j] ?? 0, percentDecimals(value))
+      })
+    }
+    return needed
+  })
   yield
   const parts = new Map<string, Uint8Array>()
   const relationship = (id: string, type: string, target: string) => `<Relationship Id="${id}" Type="${office}/${type}" Target="${target}"/>`
@@ -202,16 +235,20 @@ export function* writeXlsxSteps(sheets: SheetInput[]): Job<Uint8Array> {
       <Override PartName="/xl/worksheets/sheet${i}.xml" ContentType="${mime}.worksheet+xml"/>`)}</Types>`))
   parts.set('_rels/.rels', encode(rels(relationship('rId1', 'officeDocument', 'xl/workbook.xml'))))
   parts.set('xl/_rels/workbook.xml.rels', encode(rels(...Array.from({ length: n }, (_, i) => relationship(`rId${i + 1}`, 'worksheet', `worksheets/sheet${i + 1}.xml`)), relationship(`rId${n + 1}`, 'styles', 'styles.xml'))))
-  parts.set('xl/workbook.xml', encode(`<workbook xmlns="${spreadsheet}" xmlns:r="${office}"><sheets>${each(i => `<sheet name="${escape(names[i - 1])}" sheetId="${i}" r:id="rId${i}"/>`)}</sheets>${formulas ? '<calcPr fullCalcOnLoad="1"/>' : ''}</workbook>`))
+  // Excel keeps a hidden _FilterDatabase name beside each autoFilter.
+  const absolute = (ref: string) => ref.replace(/([A-Z]+)(\d+)/g, '$$$1$$$2')
+  const filtered = layouts.flatMap(({ filter }, i) => filter ? [`<definedName name="_xlnm._FilterDatabase" localSheetId="${i}" hidden="1">${escape(`'${names[i].replace(/'/g, "''")}'!${absolute(filter)}`)}</definedName>`] : [])
+  const definedNames = filtered.length ? `<definedNames>${filtered.join('')}</definedNames>` : ''
+  parts.set('xl/workbook.xml', encode(`<workbook xmlns="${spreadsheet}" xmlns:r="${office}"><sheets>${each(i => `<sheet name="${escape(names[i - 1])}" sheetId="${i}" r:id="rId${i}"/>`)}</sheets>${definedNames}${formulas ? '<calcPr fullCalcOnLoad="1"/>' : ''}</workbook>`))
   parts.set('xl/styles.xml', encode(stylesXml))
   for (let i = 0; i < layouts.length; i++) {
-    const { view, cols, data } = layouts[i]
+    const { view, filter, cols, data } = layouts[i]
     const rows: string[] = []
     for (const { number, cells } of data) {
-      rows.push(`<row r="${number}">${cells.map(({ xml, calc }) => typeof xml === 'string' ? xml : xml(results.get(calc as Formula))).join('')}</row>`)
+      rows.push(`<row r="${number}">${cells.map(({ xml, calc }, j) => typeof xml === 'string' ? xml : xml(results.get(calc as Formula), decimals[i][j] ?? 0)).join('')}</row>`)
       if ((pending += cells.length) >= SLICE) { pending = 0; yield }
     }
-    const xml = `<worksheet xmlns="${spreadsheet}">${view}${cols.length ? `<cols>${cols.join('')}</cols>` : ''}<sheetData>${rows.join('')}</sheetData></worksheet>`
+    const xml = `<worksheet xmlns="${spreadsheet}">${view}${cols.length ? `<cols>${cols.join('')}</cols>` : ''}<sheetData>${rows.join('')}</sheetData>${filter ? `<autoFilter ref="${filter}"/>` : ''}</worksheet>`
     yield
     parts.set(`xl/worksheets/sheet${i + 1}.xml`, encode(xml))
     yield
@@ -224,7 +261,9 @@ export const readRows = (bytes: Uint8Array, format: 'xlsx' | 'csv', options: Sel
 // The same, as a job that yields while it expands and reads a workbook (see _job.ts).
 export function* readRowsSteps(bytes: Uint8Array, format: 'xlsx' | 'csv', options: Selection = {}): Job<Cell[][]> {
   if (bytes.length > maxBytes) throw Error('Choose a file up to 10 MiB.')
-  const { start = 1, count = maxRows, sheet } = options
+  const { start = 1, count = maxRows, sheet, encoding } = options
+  if (encoding !== undefined && !ENCODINGS.includes(encoding)) throw Error('Choose encoding "utf-8", "windows-1252" or "windows-1258".')
+  if (encoding !== undefined && format !== 'csv') throw Error('The encoding option applies to .csv files only.')
   if (!Number.isInteger(start) || start < 1 || start > maxRow) throw Error('Choose a valid starting row, beginning at 1.')
   if (!Number.isInteger(count) || count < 1 || count > maxRows) throw Error('Choose between 1 and 5,000 rows.')
   const rows: Cell[][] = []
@@ -249,11 +288,22 @@ export function* readRowsSteps(bytes: Uint8Array, format: 'xlsx' | 'csv', option
   }
   if (format === 'csv') {
     if (sheet !== undefined) throw Error('CSV files have no sheet names.')
-    readCsv(decode(bytes).replace(/^\uFEFF/, ''), append)
+    readCsv(decodeCsv(bytes, encoding), append)
   } else if (format === 'xlsx') yield* readXlsxSteps(bytes, sheet, options.requireSheet === true, append, options.onSheets)
   else throw Error('Unsupported spreadsheet format.')
   while (rows.length && isEmpty(rows[rows.length - 1])) rows.pop()
   return rows
+}
+
+// Without an encoding (the price list of a quotation) the text must be UTF-8, with the plain refusal of decode.
+function decodeCsv(bytes: Uint8Array, encoding?: Encoding): string {
+  if (encoding === undefined) return decode(bytes).replace(/^\uFEFF/, '')
+  if (encoding !== 'utf-8') return decodeCodePage(bytes, encoding)
+  try {
+    return decode(bytes).replace(/^\uFEFF/, '')
+  } catch {
+    throw Error('This file is not UTF-8. A CSV saved by Excel on Windows is often in a Windows code page: read it again with encoding "windows-1258" for Vietnamese or "windows-1252" for Western European languages, and check that accented letters look right.')
+  }
 }
 
 const isEmpty = (row: Cell[]) => row.every(value => value == null || value === '')

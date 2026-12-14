@@ -33,12 +33,16 @@ say which file holds the result, and leave the original unchanged.
   column; a formula cell can be passed back as read, and its `value` is ignored.
   Use the formula text to explain how a number is made, and the cached value
   only as information that may be out of date. Never use either as a price.
+  A CSV is read as UTF-8. If the tool says the file is not UTF-8, read it again
+  with `encoding: "windows-1258"` (Vietnamese) or `"windows-1252"` (Western
+  European languages) and check that accented letters look right; do not
+  convert the file with shell tools. `encoding` is for `.csv` files only.
   CSV cells come back as text, numbers included, so when you build a workbook
   from CSV rows, write quantities, prices and percentages as numbers (10% as
   0.1), not as the text you read.
 - `write_xlsx`: create a new workbook of 1 to 20 `sheets`, each `{name, rows,
-  formats?}`. The tool styles the heading row, thousands separators and column
-  widths itself. The first row is the heading (all text) or the data; there is
+  formats?}`. The tool styles the heading row (frozen, with filter buttons), thousands
+  separators and column widths itself. The first row is the heading (all text) or the data; there is
   no title row. Keep identifiers as text and amounts as numbers.
   - Use formulas for totals and derived columns such as VAT, not numbers you
     calculated yourself: `{"formula": "D2*E2*0.1"}`, `{"formula": "SUM(G2:G9)"}`,

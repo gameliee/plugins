@@ -7,8 +7,8 @@ workspace. The plugin never sends email and never writes to any remote service.
 
 | Tool | What it does |
 | --- | --- |
-| `read_rows` | Returns up to 5,000 rows from an `.xlsx` or UTF-8 `.csv`. A formula cell comes back as `{"formula": "SUM(C2:C4)"}`, with `"value"` (the result stored in the file, which `write_xlsx` and Excel both save) when the file has one; nothing is calculated. A date cell comes back as `YYYY-MM-DD` text (with a time, `YYYY-MM-DDThh:mm:ss`; a time alone, `hh:mm:ss`). For `.xlsx` it also returns `sheets`, the worksheet names in workbook order, with `hidden: true` on hidden ones. |
-| `write_xlsx` | Creates a new `.xlsx` with 1 to 20 sheets, each `{name, rows, formats?}`. Text stays text, even if it starts with `=`. A first row of text becomes a dark, frozen heading row; numbers get thousands separators and columns fit their contents. Cells can be formulas and columns can have formats (see below). |
+| `read_rows` | Returns up to 5,000 rows from an `.xlsx` or `.csv`. A CSV is read as UTF-8; one saved by Excel on Windows in a code page needs `encoding` (see below). A formula cell comes back as `{"formula": "SUM(C2:C4)"}`, with `"value"` (the result stored in the file, which `write_xlsx` and Excel both save) when the file has one; nothing is calculated. A date cell comes back as `YYYY-MM-DD` text (with a time, `YYYY-MM-DDThh:mm:ss`; a time alone, `hh:mm:ss`). For `.xlsx` it also returns `sheets`, the worksheet names in workbook order, with `hidden: true` on hidden ones. |
+| `write_xlsx` | Creates a new `.xlsx` with 1 to 20 sheets, each `{name, rows, formats?}`. Text stays text, even if it starts with `=`. A first row of text becomes a dark, frozen heading row with filter buttons; numbers get thousands separators and columns fit their contents. Cells can be formulas and columns can have formats (see below). |
 | `fill_docx` | Replaces `{{name}}` placeholders in a `.docx` and saves a new file (see Placeholder names below). A line break (`\n`) in a value becomes a line break in Word; other control characters are refused. |
 | `read_docx` | Read-only. Returns the text of a `.docx` as `parts` of `{part, text}`: the body, then each header and footer (empty ones left out). One line per paragraph, a line break as `\n`, a tab as `\t`, each table row as one line with its cells joined by ` | `, and `{{placeholders}}` as written even when Word split them across runs. No formatting, pictures, footnotes or comments. Text is cut at 200,000 characters, with `"truncated": true`. Use it to see where a template's fields sit and to check a filled file. |
 | `docx_fields` | Read-only. Takes the template `path` and lists the `{{placeholders}}` of a `.docx` template, so the agent knows which values to ask for: `fields` (outside the item row) and, when a table row holds item placeholders, `item_fields`. Names appear once, in the order first seen in the body, then headers and footers. It refuses the same broken templates `fill_docx` refuses. |
@@ -17,6 +17,20 @@ workspace. The plugin never sends email and never writes to any remote service.
 `read_rows` reads the first visible worksheet unless you name a `sheet`. Chart
 sheets are never chosen by default, and naming one says it is a chart, not a
 table. A wrong sheet name is answered with the list of sheets.
+
+A CSV saved by Excel on Windows is often not UTF-8. `read_rows` then says the
+file is not UTF-8; read it again with `encoding` set to `"windows-1258"` for
+Vietnamese or `"windows-1252"` for Western European languages, and check that
+accented letters look right. The default is `"utf-8"`, and `encoding` applies
+to `.csv` files only (it is an error for an `.xlsx`). Text read as
+`windows-1258` is returned in composed form (NFC), like names elsewhere in the
+plugin. A byte the code page leaves undefined is refused.
+
+An `.xlsx` or `.docx` that cannot be opened is answered by what its bytes show:
+a file that is cut off (an interrupted download or copy), a password-protected
+file or an old-format file renamed (Excel and Word store both in the same
+older container), or anything else that is not a readable Office file. Each
+message says what to do.
 
 ## Local setup
 
@@ -163,7 +177,7 @@ the price cell is a formula.
   rows and 100,000 cells across the workbook.
 - `formats` has one entry per column: `text` (keeps codes such as `007` as
   text), `number` (`#,##0.00`), `integer` and `money` (`#,##0`, whole numbers
-  only, no currency symbol), `percent` (give 0.1 for 10%), `date` (give
+  only, no currency symbol), `percent` (give 0.1 for 10%; a fraction such as 0.025 shows as 2.5%, with up to two decimals), `date` (give
   `YYYY-MM-DD`; it is stored as a real date shown as `yyyy-mm-dd`), or `null`.
   Without `formats`, whole numbers show as `#,##0` and others as `#,##0.00`.
   A formula takes its column's format. The heading row is not formatted.

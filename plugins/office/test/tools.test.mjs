@@ -252,3 +252,104 @@ test("read_docx returns the text of a Word file without writing anything", () =>
   assert.throws(() => call("read_docx", { path: "x.xlsx" }), /\.docx/);
   assert.throws(() => call("read_docx", { path: "bad.docx" }), /ZIP|Office|Word/i);
 });
+
+// A CSV in a Windows code page, as Excel on Windows saves it.
+const NOT_UTF8 = 'This file is not UTF-8. A CSV saved by Excel on Windows is often in a Windows code page: read it again with encoding "windows-1258" for Vietnamese or "windows-1252" for Western European languages, and check that accented letters look right.';
+
+test("read_rows reads a windows-1252 CSV with ; separators when asked", async () => {
+  // Real code page bytes: é = E9, É = C9, ô = F4, û = FB, € = 80.
+  const euro = Buffer.from("nom;ville;prix\nJosé;Orléans;1,50 \x80\nÉmile;Rôti;2\nAoût;Bûche;3\n", "latin1");
+  assert.ok(euro.includes(0xe9) && euro.includes(0xc9) && euro.includes(0xf4) && euro.includes(0xfb) && euro.includes(0x80));
+  const { call } = workspace({ "a.csv": euro });
+  const rows = JSON.parse(await call("read_rows", { path: "a.csv", encoding: "windows-1252" })).rows;
+  assert.deepEqual(rows, [["nom", "ville", "prix"], ["José", "Orléans", "1,50 €"], ["Émile", "Rôti", "2"], ["Août", "Bûche", "3"]]);
+});
+
+test("read_rows reads a windows-1258 CSV of Vietnamese text and returns NFC (Vietnamese test data)", async () => {
+  // Real cp1258 bytes. Á = C1, ô = F4, ư = FD, ơ = F5; the tone marks of ễ, ạ, ộ are combining: ̃ = DE, ̣ = F2.
+  const hex = (...codes) => Buffer.from(codes);
+  const csv = Buffer.concat([
+    Buffer.from("ten;nguoi\n", "latin1"),
+    Buffer.from("C"), hex(0xf4), Buffer.from("ng ty "), hex(0xc1), Buffer.from("nh D"), hex(0xfd, 0xf5), Buffer.from("ng;Nguy"), hex(0xea, 0xde), Buffer.from("n\n"),
+    Buffer.from("Ph"), Buffer.from("a"), hex(0xf2), Buffer.from("m;H"), Buffer.from("\xe0 N", "latin1"), hex(0xf4, 0xf2), Buffer.from("i\n"),
+  ]);
+  const { call } = workspace({ "a.csv": csv });
+  const rows = JSON.parse(await call("read_rows", { path: "a.csv", encoding: "windows-1258" })).rows;
+  assert.deepEqual(rows, [["ten", "nguoi"], ["Công ty Ánh Dương", "Nguyễn"], ["Phạm", "Hà Nội"]]);
+  for (const cell of rows.flat()) assert.equal(cell, cell.normalize("NFC"));
+  assert.equal(rows[1][1].length, 6); // Nguyễn: one character for ễ
+});
+
+test("read_rows says a CSV is not UTF-8 and names the encodings; a BOM and the default still work", async () => {
+  const { call } = workspace({
+    "a.csv": Buffer.from("n;v\nJos\xe9;1\n", "latin1"),
+    "b.csv": Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from("a,b\nCông,1\n")]),
+  });
+  await assert.rejects(() => call("read_rows", { path: "a.csv" }), { message: NOT_UTF8 });
+  await assert.rejects(() => call("read_rows", { path: "a.csv", encoding: "utf-8" }), { message: NOT_UTF8 });
+  assert.deepEqual(JSON.parse(await call("read_rows", { path: "b.csv" })).rows, [["a", "b"], ["Công", "1"]]);
+  assert.deepEqual(JSON.parse(await call("read_rows", { path: "b.csv", encoding: "utf-8" })).rows, [["a", "b"], ["Công", "1"]]);
+});
+
+test("read_rows refuses bytes the code page leaves undefined, and unknown encodings", async () => {
+  const { call } = workspace({ "a.csv": Buffer.from("a;b\n\x81;1\n", "latin1"), "b.csv": Buffer.from("a;b\n\x8a;1\n", "latin1"), "c.csv": "a" });
+  await assert.rejects(() => call("read_rows", { path: "a.csv", encoding: "windows-1252" }), { message: "This file is not in the windows-1252 encoding. Choose another encoding, or save it from Excel as CSV UTF-8." });
+  await assert.rejects(() => call("read_rows", { path: "b.csv", encoding: "windows-1258" }), /not in the windows-1258 encoding/);
+  assert.deepEqual(JSON.parse(await call("read_rows", { path: "b.csv", encoding: "windows-1252" })).rows, [["a", "b"], ["Š", "1"]]);
+  for (const encoding of ["latin1", "UTF-8", "", null, 7]) {
+    await assert.rejects(() => call("read_rows", { path: "c.csv", encoding }), { message: 'Choose encoding "utf-8", "windows-1252" or "windows-1258".' });
+  }
+});
+
+test("read_rows takes encoding for .csv files only", async () => {
+  const { call } = workspace({ "a.xlsx": workbook([{ name: "S", rows: [["a"]] }]) });
+  for (const encoding of ["utf-8", "windows-1252"]) {
+    await assert.rejects(() => call("read_rows", { path: "a.xlsx", encoding }), { message: "The encoding option applies to .csv files only." });
+  }
+  assert.deepEqual(JSON.parse(await call("read_rows", { path: "a.xlsx" })).rows, [["a"]]);
+});
+
+test("the encoding input is in the read_rows schema and description", () => {
+  const tool = makeTools(() => assert.fail()).find(t => t.name === "read_rows");
+  assert.deepEqual(tool.input.properties.encoding.enum, ["utf-8", "windows-1252", "windows-1258"]);
+  assert.match(tool.description, /windows-1258/);
+  assert.ok(!tool.input.required.includes("encoding"));
+});
+
+test("a quotation price list that is not UTF-8 is still refused as before, with no encoding to suggest", () => {
+  const { call } = workspace({ ...quotationFiles(null), "p.csv": Buffer.from("sku,product,price_vnd\nA-1,L\xe9,1000", "latin1") });
+  assert.throws(() => call("quotation", { ...quotationArgs, prices: "p.csv", items: [{ sku: "A-1", quantity: 1 }] }), { message: "This file is not valid UTF-8. Save a UTF-8 copy and try again." });
+});
+
+const CUT_OFF = "This file is incomplete: it looks cut off, for example by an interrupted download or copy. Ask for the file again.";
+const PROTECTED = "This file is password-protected, or it is an old-format file renamed. Open it in Excel or Word, remove the password or save it as .xlsx or .docx, and choose the new copy.";
+const UNREADABLE = "This is not a readable Office file, or it is damaged. Open it in Excel or Word to check it, or ask for the file again.";
+
+test("a cut-off, password-protected or unreadable Office file is told apart by its bytes", async () => {
+  const book = Buffer.from(workbook([{ name: "S", rows: [["a", 1]] }]));
+  const doc = Buffer.from(docx("Hello {{name}}"));
+  // Excel and Word store a password-protected file as an OLE container, as they do an old .xls or .doc.
+  const ole = Buffer.concat([Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]), Buffer.alloc(600, 7)]);
+  const random = Buffer.from(Array.from({ length: 600 }, (_, i) => (i * 167 + 13) % 251));
+  assert.notEqual(random[0], 0x50);
+  const { call } = workspace({
+    "cut.xlsx": book.subarray(0, book.length - 40), "half.xlsx": book.subarray(0, book.length >> 1), "cut.docx": doc.subarray(0, doc.length - 40),
+    "ole.xlsx": ole, "ole.docx": ole, "random.xlsx": random, "random.docx": random,
+    "empty.xlsx": Buffer.alloc(0), "text.xlsx": Buffer.from("sku,price\nA,1\n"), "ok.xlsx": book,
+  });
+  for (const path of ["cut.xlsx", "half.xlsx"]) await assert.rejects(() => call("read_rows", { path }), { message: CUT_OFF });
+  assert.throws(() => call("read_docx", { path: "cut.docx" }), { message: CUT_OFF });
+  await assert.rejects(() => call("read_rows", { path: "ole.xlsx" }), { message: PROTECTED });
+  assert.throws(() => call("read_docx", { path: "ole.docx" }), { message: PROTECTED });
+  for (const path of ["random.xlsx", "empty.xlsx", "text.xlsx"]) await assert.rejects(() => call("read_rows", { path }), { message: UNREADABLE });
+  assert.throws(() => call("read_docx", { path: "random.docx" }), { message: UNREADABLE });
+  assert.throws(() => call("docx_fields", { path: "ole.docx" }), { message: PROTECTED });
+  assert.deepEqual(JSON.parse(await call("read_rows", { path: "ok.xlsx" })).rows, [["a", 1]]);
+});
+
+test("a ZIP that ends properly but has a damaged part is not called cut off", async () => {
+  const book = Buffer.from(workbook([{ name: "S", rows: [["a"]] }]));
+  book[book.length - 6] ^= 1; // the directory offset in the end record
+  const { call } = workspace({ "bad.xlsx": book });
+  await assert.rejects(() => call("read_rows", { path: "bad.xlsx" }), { message: UNREADABLE });
+});
