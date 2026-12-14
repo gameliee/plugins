@@ -1,10 +1,12 @@
 // Single-disk ZIP32 packages. Parts never become filesystem paths.
 import { deflateSync, inflateSync } from './_deps.js';
+import { finish, SLICE_BYTES, type Job } from './_job.ts';
 import { decode, encode, parse } from './_xml.ts';
 
 const MAX_ZIP = 10 << 20;
 const MAX_EXPANDED = 32 << 20;
 const MAX_PARTS = 1024;
+const LARGE_PART = 512 << 10;
 const LOCAL = 0x04034b50, CENTRAL = 0x02014b50, END = 0x06054b50;
 
 function check(ok: boolean): asserts ok {
@@ -15,14 +17,21 @@ function limit(total: number) {
   if (total > MAX_EXPANDED) throw Error('This file expands beyond 32 MiB. Try a smaller copy.');
 }
 
-const crcTable = Uint32Array.from({ length: 256 }, (_, i) => {
+// Four tables for the checksum, which takes four bytes per step.
+const crcTables = [Uint32Array.from({ length: 256 }, (_, i) => {
   for (let n = 0; n < 8; n++) i = (i >>> 1) ^ (i & 1 ? 0xedb88320 : 0);
   return i;
-});
+})];
+for (let k = 1; k < 4; k++) crcTables.push(Uint32Array.from(crcTables[k - 1], v => (v >>> 8) ^ crcTables[0][v & 255]));
+const [crc0, crc1, crc2, crc3] = crcTables;
 
 function checksum(data: Uint8Array) {
-  let crc = -1;
-  for (const byte of data) crc = (crc >>> 8) ^ crcTable[(crc ^ byte) & 255];
+  let crc = -1, i = 0;
+  for (const end = data.length - 3; i < end; i += 4) {
+    crc ^= data[i] | (data[i + 1] << 8) | (data[i + 2] << 16) | (data[i + 3] << 24);
+    crc = crc3[crc & 255] ^ crc2[(crc >>> 8) & 255] ^ crc1[(crc >>> 16) & 255] ^ crc0[crc >>> 24];
+  }
+  for (; i < data.length; i++) crc = (crc >>> 8) ^ crc0[(crc ^ data[i]) & 255];
   return ~crc >>> 0;
 }
 
@@ -47,7 +56,10 @@ function validateMetadata(name: string, data: Uint8Array) {
   });
 }
 
-export function unpack(bytes: Uint8Array): Map<string, Uint8Array> {
+export const unpack = (bytes: Uint8Array): Map<string, Uint8Array> => finish(unpackSteps(bytes));
+
+// Both as jobs that yield after each part (see _job.ts).
+export function* unpackSteps(bytes: Uint8Array): Job<Map<string, Uint8Array>> {
   if (bytes.length > MAX_ZIP) throw Error('Choose an Office file up to 10 MiB.');
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
   const u16 = (at: number) => view.getUint16(at, true);
@@ -97,6 +109,7 @@ export function unpack(bytes: Uint8Array): Map<string, Uint8Array> {
   check(entries[count - 1].stop === directory);
 
   const parts = new Map<string, Uint8Array>();
+  let pending = 0;
   for (const { name, start, length, method, size, crc } of entries) {
     const payload = bytes.subarray(start, start + length);
     let data = payload;
@@ -111,11 +124,14 @@ export function unpack(bytes: Uint8Array): Map<string, Uint8Array> {
     check(data.length === size && checksum(data) === crc);
     validateMetadata(name, data);
     parts.set(name, data);
+    if ((pending += size) >= SLICE_BYTES) { pending = 0; yield; }
   }
   return parts;
 }
 
-export function pack(parts: Map<string, Uint8Array>): Uint8Array {
+export const pack = (parts: Map<string, Uint8Array>): Uint8Array => finish(packSteps(parts));
+
+export function* packSteps(parts: Map<string, Uint8Array>): Job<Uint8Array> {
   check(parts.size > 0 && parts.size <= MAX_PARTS);
   const seen = new Set<string>();
   let total = 0;
@@ -125,11 +141,12 @@ export function pack(parts: Map<string, Uint8Array>): Uint8Array {
     limit(total += data.length);
   }
   const blocks: Uint8Array[] = [], directory: Uint8Array[] = [];
-  let offset = 0, centralSize = 0;
+  let offset = 0, centralSize = 0, pending = 0;
   for (const [name, data] of parts) {
     validateMetadata(name, data);
     const filename = encode(name);
-    const compressed = deflateSync(data, { level: 6 });
+    // A large part (a worksheet of thousands of rows) takes twice as long at level 6 for about 10% less size.
+    const compressed = deflateSync(data, { level: data.length > LARGE_PART ? 3 : 6 });
     const payload = compressed.length < data.length ? compressed : data;
     const header = new Uint8Array(30), central = new Uint8Array(46);
     const local = new DataView(header.buffer), record = new DataView(central.buffer);
@@ -151,6 +168,7 @@ export function pack(parts: Map<string, Uint8Array>): Uint8Array {
     centralSize += central.length + filename.length;
     offset += header.length + filename.length + payload.length;
     if (offset + centralSize + 22 > MAX_ZIP) throw Error('The output exceeds 10 MiB. Try fewer rows or a smaller template.');
+    if ((pending += data.length) >= SLICE_BYTES) { pending = 0; yield; }
   }
   const bytes = new Uint8Array(offset + centralSize + 22);
   let p = 0;

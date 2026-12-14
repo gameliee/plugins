@@ -1,6 +1,6 @@
 // Subset used by Office. Keep this self-contained: no node_modules in a plugin installation.
 export function inflateSync(data: Uint8Array, options: { out: Uint8Array }): Uint8Array;
-export function deflateSync(data: Uint8Array, options?: { level: 1 | 6 }): Uint8Array;
+export function deflateSync(data: Uint8Array, options?: { level: 1 | 3 | 6 }): Uint8Array;
 
 interface Tag {
   name: string;

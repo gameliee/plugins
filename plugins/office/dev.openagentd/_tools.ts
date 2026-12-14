@@ -1,7 +1,8 @@
 import type { ToolDef, WorkspaceFiles } from "openagentd";
 import { docxFields, docxText, fillDocx } from "./_docx.ts";
 import { ITEM_FIELDS, quote } from "./_quote.ts";
-import { readRows, writeXlsx, type SheetName } from "./_sheet.ts";
+import { finish, finishLater } from "./_job.ts";
+import { readRowsSteps, writeXlsxSteps, type SheetName } from "./_sheet.ts";
 import { decode } from "./_xml.ts";
 
 const limit = 10 * 1024 * 1024;
@@ -50,7 +51,9 @@ const output = text("New .docx path in this workspace. The template is not chang
 const input = (properties: Record<string, unknown>, required: string[]) =>
   ({ type: "object", properties, required, additionalProperties: false });
 
-export function makeTools(decodeBase64: (s: string) => Uint8Array): ToolDef[] {
+// newPause makes, for one tool call, the function that hands control back to the plugin runtime between slices
+// of a long job (see _job.ts).
+export function makeTools(decodeBase64: (s: string) => Uint8Array, newPause: () => () => Promise<void> = () => () => Promise.resolve()): ToolDef[] {
   function read(files: WorkspaceFiles, path: string, ...extensions: string[]) {
     checkPath(path, extensions, true);
     const encoded = files.read(path, { encoding: "base64" });
@@ -59,10 +62,11 @@ export function makeTools(decodeBase64: (s: string) => Uint8Array): ToolDef[] {
     return decodeBase64(encoded);
   }
 
-  function table(files: WorkspaceFiles, path: string, selection: { sheet?: string, start?: number, count?: number, requireSheet?: boolean, onSheets?: (sheets: SheetName[]) => void }) {
+  function tableJob(files: WorkspaceFiles, path: string, selection: { sheet?: string, start?: number, count?: number, requireSheet?: boolean, onSheets?: (sheets: SheetName[]) => void }) {
     const bytes = read(files, path, "xlsx", "csv");
-    return readRows(bytes, path.toLowerCase().endsWith(".csv") ? "csv" : "xlsx", selection);
+    return readRowsSteps(bytes, path.toLowerCase().endsWith(".csv") ? "csv" : "xlsx", selection);
   }
+  const table = (...args: Parameters<typeof tableJob>) => finish(tableJob(...args));
 
   return [{
     name: "read_rows",
@@ -73,9 +77,9 @@ export function makeTools(decodeBase64: (s: string) => Uint8Array): ToolDef[] {
       start: { type: "integer", minimum: 1, description: "First row to read, starting at 1." },
       count: { type: "integer", minimum: 1, maximum: 5000, description: "Number of rows to read. Omit to read all remaining rows, up to 5,000." },
     }, ["path"]),
-    run({ path, sheet, start, count }, { files }) {
+    async run({ path, sheet, start, count }, { files }) {
       let sheets: SheetName[] | undefined;
-      const rows = table(files, path, { sheet, start, count, onSheets: list => { sheets = list; } });
+      const rows = await finishLater(tableJob(files, path, { sheet, start, count, onSheets: list => { sheets = list; } }), newPause());
       return JSON.stringify(sheets ? { rows, sheets } : { rows });
     },
   }, {
@@ -117,9 +121,9 @@ export function makeTools(decodeBase64: (s: string) => Uint8Array): ToolDef[] {
         }, ["name", "rows"]),
       },
     }, ["output", "sheets"]),
-    run({ output, sheets }, { files }) {
+    async run({ output, sheets }, { files }) {
       const save = newFile(files, output, "xlsx");
-      return JSON.stringify({ output: save(writeXlsx(sheets)) });
+      return JSON.stringify({ output: save(await finishLater(writeXlsxSteps(sheets), newPause())) });
     },
   }, {
     name: "fill_docx",

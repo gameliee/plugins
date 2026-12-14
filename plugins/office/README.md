@@ -193,7 +193,10 @@ the price cell is a formula.
   `COUNTIF` criterion, or depends on something Excel may read differently
   (text that might be a decimal or a date, a sort order that depends on the
   language) is saved without a result, as are the formulas that use it; the
-  tool does not say so, and `read_rows` shows no `value` for them.
+  tool does not say so, and `read_rows` shows no `value` for them. A workbook
+  whose formulas need more than 2 million cell visits (one `SUMIF` per row
+  over more than about 1,000 rows) is saved with no results at all: the plugin
+  runtime stops a tool that computes for 5 s without a break.
 
 ## What is preserved and what is not
 

@@ -31,40 +31,40 @@ test("only read_rows, read_docx and docx_fields are read-only", () => {
   assert.deepEqual(tools.filter(t => t.readOnly).map(t => t.name).sort(), ["docx_fields", "read_docx", "read_rows"]);
 });
 
-test("rejects non-workspace paths and unsupported extensions before accessing files", () => {
+test("rejects non-workspace paths and unsupported extensions before accessing files", async () => {
   const { call, data } = workspace();
   for (const path of ["/a.csv", "x/../a.csv", "a\\b.csv", "C:a.csv", "x\0.csv", "a.xlsm", 42]) {
-    assert.throws(() => call("read_rows", { path }), /workspace|\.csv/);
+    await assert.rejects(() => call("read_rows", { path }), /workspace|\.csv/);
   }
   for (const output of ["../a.xlsx", "C:\\out.xlsx", "a.docx", "a.xlsm", "a.xlsx:stream.xlsx"]) {
-    assert.throws(() => call("write_xlsx", { output, sheets: [{ name: "Data", rows: [[1]] }] }), /workspace|\.xlsx/);
+    await assert.rejects(() => call("write_xlsx", { output, sheets: [{ name: "Data", rows: [[1]] }] }), /workspace|\.xlsx/);
   }
   assert.equal(data.size, 0);
 });
 
-test("an unsupported file type is named as .ext, not shouted", () => {
+test("an unsupported file type is named as .ext, not shouted", async () => {
   const { call } = workspace({ "a.xlsm": "x", "a.docm": "x" });
-  assert.throws(() => call("read_rows", { path: "a.xlsm" }), /^Error: Choose a \.xlsx or \.csv file\.$/);
+  await assert.rejects(() => call("read_rows", { path: "a.xlsm" }), /^Error: Choose a \.xlsx or \.csv file\.$/);
   assert.throws(() => call("read_docx", { path: "a.docm" }), /^Error: Choose a \.docx file\.$/);
   assert.throws(() => call("docx_fields", { path: "a.txt" }), /^Error: Choose a \.docx file\.$/);
   assert.throws(() => call("fill_docx", { template: "a.docx", fields: { sku: "A" }, output: "a.pdf" }), /^Error: Choose a \.docx file\.$/);
-  assert.throws(() => call("write_xlsx", { output: "a.csv", sheets: [{ name: "Data", rows: [[1]] }] }), /^Error: Choose a \.xlsx file\.$/);
+  await assert.rejects(() => call("write_xlsx", { output: "a.csv", sheets: [{ name: "Data", rows: [[1]] }] }), /^Error: Choose a \.xlsx file\.$/);
 });
 
-test("an old .xls or .doc file is named as the old format, with how to convert it", () => {
+test("an old .xls or .doc file is named as the old format, with how to convert it", async () => {
   const { call, data } = workspace({ "old.xls": "x", "OLD.XLS": "x", "old.doc": "x" });
   const xls = /^Error: Choose a \.xlsx or \.csv file\. A \.xls file is the old Excel 97–2003 format: open it in Excel or Numbers, save it as \.xlsx and choose that file\.$/;
   const doc = /^Error: Choose a \.docx file\. A \.doc file is the old Word 97–2003 format: open it in Word or Pages, save it as \.docx and choose that file\.$/;
-  assert.throws(() => call("read_rows", { path: "old.xls" }), xls);
-  assert.throws(() => call("read_rows", { path: "OLD.XLS" }), xls);
+  await assert.rejects(() => call("read_rows", { path: "old.xls" }), xls);
+  await assert.rejects(() => call("read_rows", { path: "OLD.XLS" }), xls);
   assert.throws(() => call("read_docx", { path: "old.doc" }), doc);
   assert.throws(() => call("docx_fields", { path: "old.doc" }), doc);
   assert.throws(() => call("fill_docx", { template: "old.doc", fields: { sku: "A" }, output: "new.docx" }), doc);
   // Word tools do not suggest Excel, and Excel tools do not suggest Word.
   assert.throws(() => call("read_docx", { path: "old.xls" }), /^Error: Choose a \.docx file\.$/);
-  assert.throws(() => call("read_rows", { path: "old.doc" }), /^Error: Choose a \.xlsx or \.csv file\.$/);
+  await assert.rejects(() => call("read_rows", { path: "old.doc" }), /^Error: Choose a \.xlsx or \.csv file\.$/);
   // A file that is to be created gets the plain message: there is nothing to open and convert.
-  assert.throws(() => call("write_xlsx", { output: "new.xls", sheets: [{ name: "Data", rows: [[1]] }] }), /^Error: Choose a \.xlsx file\.$/);
+  await assert.rejects(() => call("write_xlsx", { output: "new.xls", sheets: [{ name: "Data", rows: [[1]] }] }), /^Error: Choose a \.xlsx file\.$/);
   assert.throws(() => call("fill_docx", { template: "t.docx", fields: {}, output: "new.doc" }), /^Error: Choose a \.docx file\.$/);
   assert.equal(data.size, 3);
 });
@@ -77,7 +77,7 @@ test("an existing reply blocks the whole quotation before reading any input", ()
   assert.deepEqual([...data], [["reply.txt", "Keep"]]);
 });
 
-test("refuses to replace a document, including one that appears during processing", () => {
+test("refuses to replace a document, including one that appears during processing", async () => {
   const { call, files, data } = workspace({ "sample.docx": "Keep" });
   assert.throws(() => call("fill_docx", { template: "sample.docx", fields: { sku: "A" }, output: "sample.docx" }), /already exists/);
   files.exists = path => {
@@ -85,24 +85,24 @@ test("refuses to replace a document, including one that appears during processin
     data.set(path, "Keep");
     return exists;
   };
-  assert.throws(() => call("write_xlsx", { output: "new.xlsx", sheets: [{ name: "Data", rows: [[1]] }] }), /already exists/);
+  await assert.rejects(() => call("write_xlsx", { output: "new.xlsx", sheets: [{ name: "Data", rows: [[1]] }] }), /already exists/);
   assert.deepEqual([...data.values()], ["Keep", "Keep"]);
 });
 
-test("checks decoded size even if a file one byte over 10 MiB has the same base64 length", () => {
+test("checks decoded size even if a file one byte over 10 MiB has the same base64 length", async () => {
   const { call } = workspace({ "prices.csv": Buffer.alloc(10 * 1024 * 1024 + 1) });
-  assert.throws(() => call("read_rows", { path: "prices.csv" }), /10 MiB/);
+  await assert.rejects(() => call("read_rows", { path: "prices.csv" }), /10 MiB/);
 });
 
-test("returns selected CSV rows and writes literal text and numeric XLSX cells", () => {
+test("returns selected CSV rows and writes literal text and numeric XLSX cells", async () => {
   const { call, data } = workspace({ "prices.CSV": "sku,price\nA,4\nB,8" });
-  const selected = call("read_rows", { path: "prices.CSV", start: 2, count: 1 });
+  const selected = await call("read_rows", { path: "prices.CSV", start: 2, count: 1 });
   assert.deepEqual(JSON.parse(selected).rows, [["A", "4"]]);
   const rows = [["Product", "Unit price"], ["=1+2", 125000]];
   const output = "Quotes/prices.xlsx";
-  assert.match(call("write_xlsx", { output, sheets: [{ name: "Prices", rows }] }), /prices\.xlsx/);
+  assert.match(await call("write_xlsx", { output, sheets: [{ name: "Prices", rows }] }), /prices\.xlsx/);
   assert.ok(data.get(output) instanceof Uint8Array);
-  assert.deepEqual(JSON.parse(call("read_rows", { path: output })).rows, rows);
+  assert.deepEqual(JSON.parse(await call("read_rows", { path: output })).rows, rows);
 });
 
 test("quotation takes the customer and a list of items, not a request file", () => {
@@ -137,29 +137,29 @@ const quotationArgs = { customer: "Sample Trading Ltd", items: [{ sku: "DEN-01",
 const prices = [["sku", "product", "price_vnd"], ["DEN-01", "Lamp", 1000]];
 const twoSheets = workbook([{ name: "Prices", rows: prices }, { name: "Old prices", rows: [["sku", "product", "price_vnd"], ["DEN-01", "Lamp", 900]] }]);
 
-test("quotation asks which sheet holds the approved prices; read_rows reads the first visible one", () => {
+test("quotation asks which sheet holds the approved prices; read_rows reads the first visible one", async () => {
   const { call, data } = workspace(quotationFiles(twoSheets));
   assert.throws(() => call("quotation", quotationArgs), /"Prices", "Old prices".*approved prices/s);
   assert.deepEqual([...data.keys()].sort(), ["letter.txt", "prices.xlsx", "t.docx"]);
-  assert.deepEqual(JSON.parse(call("read_rows", { path: "prices.xlsx" })).rows, prices);
+  assert.deepEqual(JSON.parse(await call("read_rows", { path: "prices.xlsx" })).rows, prices);
   assert.throws(() => call("quotation", { ...quotationArgs, sheet: "Missing" }), /"Prices", "Old prices"/);
   call("quotation", { ...quotationArgs, sheet: "Old prices" });
   assert.match(Buffer.from(data.get("r.txt")).toString(), /12 x 900 VND = 10,800 VND/);
 });
 
-test("read_rows lists the worksheets of an XLSX, marks hidden ones, and leaves CSV without a list", () => {
+test("read_rows lists the worksheets of an XLSX, marks hidden ones, and leaves CSV without a list", async () => {
   const book = workbook([
     { name: "Chart", kind: "chartsheet" }, { name: "Prices", rows: prices },
     { name: "Old", state: "hidden" }, { name: "Secret", state: "veryHidden" },
   ]);
   const { call } = workspace({ "prices.xlsx": book, "prices.csv": "sku\nA" });
-  const result = JSON.parse(call("read_rows", { path: "prices.xlsx" }));
+  const result = JSON.parse(await call("read_rows", { path: "prices.xlsx" }));
   assert.deepEqual(result.rows, prices);
   assert.deepEqual(result.sheets, [{ name: "Prices" }, { name: "Old", hidden: true }, { name: "Secret", hidden: true }]);
   assert.ok(!("hidden" in result.sheets[0]));
   // Reading a different sheet still lists all of them.
-  assert.equal(JSON.parse(call("read_rows", { path: "prices.xlsx", sheet: "Old" })).sheets.length, 3);
-  assert.deepEqual(JSON.parse(call("read_rows", { path: "prices.csv" })), { rows: [["sku"], ["A"]] });
+  assert.equal(JSON.parse(await call("read_rows", { path: "prices.xlsx", sheet: "Old" })).sheets.length, 3);
+  assert.deepEqual(JSON.parse(await call("read_rows", { path: "prices.csv" })), { rows: [["sku"], ["A"]] });
 });
 
 test("quotation reports an Excel error cell in the price as that error, not as a formula", () => {

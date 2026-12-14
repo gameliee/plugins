@@ -1,6 +1,7 @@
-import { decode, encode, escape, parse } from './_xml.ts'
-import { pack, unpack } from './_archive.ts'
+import { decode, encode, escape, parse, parseSteps } from './_xml.ts'
+import { packSteps, unpackSteps } from './_archive.ts'
 import { parseFormula } from './_formula.ts'
+import { finish, SLICE, type Job } from './_job.ts'
 import { calculate, type Formula, type Grid, type Value } from './_calc.ts'
 
 // A formula cell holds the formula text without the leading = ('' when the file keeps it elsewhere, as for a
@@ -42,11 +43,17 @@ export type SheetInput = { name: string, rows: Cell[][], formats?: (Format | nul
 const formatNames = ['text', 'number', 'integer', 'money', 'percent', 'date']
 const maxSheets = 20
 
+const letters: string[] = []
 const columnLetters = (column: number) => {
-  let name = ''
-  for (let i = column; i; i = Math.floor((i - 1) / 26)) name = String.fromCharCode(65 + (i - 1) % 26) + name
+  let name = letters[column]
+  if (name === undefined) {
+    name = ''
+    for (let i = column; i; i = Math.floor((i - 1) / 26)) name = String.fromCharCode(65 + (i - 1) % 26) + name
+    letters[column] = name
+  }
   return name
 }
+const at = (ref: string, sheet: string) => `${ref} on sheet "${sheet}"`
 
 // Excel serial of an ISO date, or undefined when the text is not a real date from 1900-03-01 on.
 function dateSerial(text: unknown): number | undefined {
@@ -65,74 +72,82 @@ function checkSheetName(name: unknown): string {
   return name
 }
 
-// A written cell: its XML (for a formula, a function of the calculated result, which may be missing), its width
-// in characters, and what _calc.ts sees in it: the value, null for an empty cell, or the formula.
-type Written = { xml: string | ((result?: Value) => string), width: number, calc: Value | null | Formula }
+// A written cell: its XML (for a formula, a function of the calculated result, which may be missing), the length
+// of the XML without a result, its width in characters, and what _calc.ts sees in it: the value, null for an
+// empty cell, or the formula.
+type Written = { xml: string | ((result?: Value) => string), size: number, width: number, calc: Value | null | Formula }
 
-// One cell. `format` is the column's format.
-function cellXml(value: Cell, ref: string, where: string, format: Format | null, heading: boolean, sheets: string[]): Written {
+// The number of characters in a line of text (a character outside the BMP counts once).
+const characters = (line: string) => /[\ud800-\udfff]/.test(line) ? [...line].length : line.length
+
+// One cell. `format` is the column's format, `sheet` the name of its sheet.
+function cellXml(value: Cell, ref: string, sheet: string, format: Format | null, heading: boolean, sheets: string[]): Written {
   if (heading) format = null
   const open = (style: number) => `<c r="${ref}"${style ? ` s="${style}"` : ''}`
-  if (value === null) return { xml: `${open(heading ? HEADING : 0)}/>`, width: 0, calc: null }
+  const plain = (xml: string, width: number, calc: Value | null): Written => ({ xml, size: xml.length, width, calc })
+  if (value === null) return plain(`${open(heading ? HEADING : 0)}/>`, 0, null)
   if (typeof value === 'object') {
     if (Array.isArray(value) || typeof value.formula !== 'string' || Object.keys(value).some(key => key !== 'formula' && key !== 'value')) {
-      throw Error(`Cell ${where} must be text, a number, true or false, empty, or {"formula": "..."}.`)
+      throw Error(`Cell ${at(ref, sheet)} must be text, a number, true or false, empty, or {"formula": "..."}.`)
     }
     let parsed: ReturnType<typeof parseFormula>
     try { parsed = parseFormula(value.formula, sheets) } catch (error) {
-      throw Error(`Cell ${where} has a formula that is not allowed: ${(error as Error).message}. Use only numbers, cell references, + - * / ^ & comparisons, and SUM, SUMIF, SUMIFS, COUNT, COUNTA, COUNTIF, COUNTIFS, AVERAGE, AVERAGEIF, MIN, MAX, ROUND, ROUNDUP, ROUNDDOWN, ABS, IF, IFERROR, AND, OR, NOT.`)
+      throw Error(`Cell ${at(ref, sheet)} has a formula that is not allowed: ${(error as Error).message}. Use only numbers, cell references, + - * / ^ & comparisons, and SUM, SUMIF, SUMIFS, COUNT, COUNTA, COUNTIF, COUNTIFS, AVERAGE, AVERAGEIF, MIN, MAX, ROUND, ROUNDUP, ROUNDDOWN, ABS, IF, IFERROR, AND, OR, NOT.`)
     }
     const style = { number: NUMBER, integer: WHOLE, money: WHOLE, percent: PERCENT, date: DATE }[format as string] ?? 0
     const f = `<f>${escape(parsed.text)}</f>`
+    const bare = `${open(style)}>${f}</c>`
     const xml = (result?: Value) => typeof result === 'number' ? `${open(style)}>${f}<v>${result}</v></c>`
       : typeof result === 'boolean' ? `${open(style)} t="b">${f}<v>${Number(result)}</v></c>`
       : typeof result === 'string' ? `${open(style)} t="str">${f}<v>${escape(result)}</v></c>`
-      : `${open(style)}>${f}</c>`
-    return { xml, width: 12, calc: { ast: parsed.ast } }
+      : bare
+    return { xml, size: bare.length, width: 12, calc: { ast: parsed.ast } }
   }
-  if (typeof value === 'boolean') return { xml: `${open(0)} t="b"><v>${Number(value)}</v></c>`, width: 5, calc: value }
+  if (typeof value === 'boolean') return plain(`${open(0)} t="b"><v>${Number(value)}</v></c>`, 5, value)
   if (format === 'date') {
     const serial = dateSerial(value)
-    if (serial === undefined) throw Error(`Cell ${where} is in a date column, so write it as a real date, YYYY-MM-DD, from 1900-03-01 to 9999-12-31.`)
-    return { xml: `${open(DATE)}><v>${serial}</v></c>`, width: 10, calc: serial }
+    if (serial === undefined) throw Error(`Cell ${at(ref, sheet)} is in a date column, so write it as a real date, YYYY-MM-DD, from 1900-03-01 to 9999-12-31.`)
+    return plain(`${open(DATE)}><v>${serial}</v></c>`, 10, serial)
   }
   if (typeof value === 'number' && Number.isFinite(value) && Math.abs(value) < 1e15) {
     if (format === 'text') value = String(value)
     else {
       if ((format === 'integer' || format === 'money') && !Number.isInteger(value)) {
-        throw Error(`Cell ${where} is ${value}, but ${format} columns show whole numbers. Round it, or use the number format.`)
+        throw Error(`Cell ${at(ref, sheet)} is ${value}, but ${format} columns show whole numbers. Round it, or use the number format.`)
       }
       const style = format === 'percent' ? PERCENT : format === 'integer' || format === 'money' ? WHOLE
         : Number.isInteger(value) ? WHOLE : format === 'number' ? NUMBER : DECIMAL
       // Width: the digits, a thousands separator for each group of three, and any sign or decimals.
       const digits = String(Math.trunc(Math.abs(value))).length
-      return { xml: `${open(style)}><v>${value}</v></c>`, width: String(value).length + Math.floor((digits - 1) / 3), calc: value }
+      return plain(`${open(style)}><v>${value}</v></c>`, String(value).length + Math.floor((digits - 1) / 3), value)
     }
   }
   if (typeof value === 'string' && value.length <= 32767) {
     // A leading = must remain text, and Excel reserves _xHHHH_ for escaped characters.
-    const text = escape(value).replace(/_(?=x[\da-f]{4}_)/gi, '_x005F_')
-    return {
-      xml: `${open(heading ? HEADING : format === 'text' ? TEXT : 0)} t="inlineStr"><is><t xml:space="preserve">${text}</t></is></c>`,
-      width: Math.max(...value.split('\n').map(line => [...line].length)),
-      calc: value,
-    }
+    const escaped = escape(value)
+    const text = escaped.includes('_') ? escaped.replace(/_(?=x[\da-f]{4}_)/gi, '_x005F_') : escaped
+    const width = value.includes('\n') ? Math.max(...value.split('\n').map(characters)) : characters(value)
+    return plain(`${open(heading ? HEADING : format === 'text' ? TEXT : 0)} t="inlineStr"><is><t xml:space="preserve">${text}</t></is></c>`, width, value)
   }
-  throw Error(`Use plain text up to 32,767 characters or a number under 15 whole digits in cell ${where}.`)
+  throw Error(`Use plain text up to 32,767 characters or a number under 15 whole digits in cell ${at(ref, sheet)}.`)
 }
 
 // Plain look applied to every new workbook: per sheet, a dark heading row (when the first row is all text)
 // that stays in view, number formats, and columns wide enough for their contents. Each formula is stored with
 // its calculated result when that can be known exactly (see _calc.ts), and the workbook asks Excel to calculate
 // them again when it opens.
-export function writeXlsx(sheets: SheetInput[]): Uint8Array {
+export const writeXlsx = (sheets: SheetInput[]): Uint8Array => finish(writeXlsxSteps(sheets))
+
+// The same, as a job that yields every few thousand cells and between the parts of the file (see _job.ts).
+export function* writeXlsxSteps(sheets: SheetInput[]): Job<Uint8Array> {
   if (!Array.isArray(sheets) || !sheets.length || sheets.length > maxSheets) throw Error('Supply 1 to 20 sheets.')
   const names = sheets.map(sheet => checkSheetName(sheet?.name))
   const unique = new Set(names.map(name => name.toLowerCase()))
   if (unique.size !== names.length) throw Error('Sheet names must be unique, ignoring capitals.')
-  let count = 0, size = 0, total = 0, formulas = false
+  let count = 0, size = 0, total = 0, formulas = false, pending = 0
   const grids: Grid[] = []
-  const layouts = sheets.map(({ name, rows, formats }) => {
+  const layouts = []
+  for (const { name, rows, formats } of sheets) {
     if (!Array.isArray(rows) || !rows.length) throw Error(`Sheet "${name}" needs rows: a list with at least one row.`)
     if ((total += rows.length) > maxRows) throw Error('Supply at most 5,000 rows in total.')
     const columns = Math.max(...rows.map(row => Array.isArray(row) ? row.length : 0))
@@ -144,55 +159,70 @@ export function writeXlsx(sheets: SheetInput[]): Uint8Array {
     const widths: number[] = []
     const grid: Grid = []
     grids.push(grid)
-    const data = rows.map((row, i) => {
+    const data: { number: number, cells: Written[] }[] = []
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i]
       if (!Array.isArray(row) || row.length > maxColumn || (count += row.length) > maxCells) {
         throw Error('Use row arrays with at most 16,384 columns and 100,000 cells in total.')
       }
       const calcs: Grid[number] = []
       const cells = row.map((value, j) => {
         const ref = columnLetters(j + 1) + (i + 1)
-        const written = cellXml(value, ref, `${ref} on sheet "${name}"`, formats?.[j] ?? null, heading && i === 0, names)
-        const { xml, width, calc } = written
-        if ((size += (typeof xml === 'string' ? xml : xml()).length) > maxBytes) throw Error('Split this spreadsheet into smaller files.')
+        const written = cellXml(value, ref, name, formats?.[j] ?? null, heading && i === 0, names)
+        const { width, calc } = written
+        if ((size += written.size) > maxBytes) throw Error('Split this spreadsheet into smaller files.')
         if (typeof value === 'object' && value) formulas = true
         widths[j] = Math.max(widths[j] ?? 0, width)
         calcs[j] = calc
         return written
       })
       grid.push(calcs)
-      return { number: i + 1, cells }
-    })
+      data.push({ number: i + 1, cells })
+      if ((pending += row.length) >= SLICE) { pending = 0; yield }
+    }
     const cols = widths.map((width, j) => `<col min="${j + 1}" max="${j + 1}" width="${Math.min(Math.max(width + 3, 9), 60)}" customWidth="1"/>`)
     const view = heading
       ? '<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>'
       : ''
-    return { view, cols, data }
-  })
+    layouts.push({ view, cols, data })
+  }
+  yield
   const results = calculate(names.map((name, i) => ({ name, rows: grids[i] })))
-  const worksheets = layouts.map(({ view, cols, data }) => {
-    const rows = data.map(({ number, cells }) => `<row r="${number}">${cells.map(({ xml, calc }) => typeof xml === 'string' ? xml : xml(results.get(calc as Formula))).join('')}</row>`)
-    return `<worksheet xmlns="${spreadsheet}">${view}${cols.length ? `<cols>${cols.join('')}</cols>` : ''}<sheetData>${rows.join('')}</sheetData></worksheet>`
-  })
+  yield
+  const parts = new Map<string, Uint8Array>()
   const relationship = (id: string, type: string, target: string) => `<Relationship Id="${id}" Type="${office}/${type}" Target="${target}"/>`
   const rels = (...items: string[]) => `<Relationships xmlns="${packageNs}/relationships">${items.join('')}</Relationships>`
   const n = sheets.length
   const each = (make: (i: number) => string) => Array.from({ length: n }, (_, i) => make(i + 1)).join('')
-  return pack(new Map([
-    ['[Content_Types].xml', encode(`<Types xmlns="${packageNs}/content-types">
+  parts.set('[Content_Types].xml', encode(`<Types xmlns="${packageNs}/content-types">
       <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
       <Default Extension="xml" ContentType="application/xml"/>
       <Override PartName="/xl/workbook.xml" ContentType="${mime}.sheet.main+xml"/>
       <Override PartName="/xl/styles.xml" ContentType="${mime}.styles+xml"/>${each(i => `
-      <Override PartName="/xl/worksheets/sheet${i}.xml" ContentType="${mime}.worksheet+xml"/>`)}</Types>`)],
-    ['_rels/.rels', encode(rels(relationship('rId1', 'officeDocument', 'xl/workbook.xml')))],
-    ['xl/_rels/workbook.xml.rels', encode(rels(...Array.from({ length: n }, (_, i) => relationship(`rId${i + 1}`, 'worksheet', `worksheets/sheet${i + 1}.xml`)), relationship(`rId${n + 1}`, 'styles', 'styles.xml')))],
-    ['xl/workbook.xml', encode(`<workbook xmlns="${spreadsheet}" xmlns:r="${office}"><sheets>${each(i => `<sheet name="${escape(names[i - 1])}" sheetId="${i}" r:id="rId${i}"/>`)}</sheets>${formulas ? '<calcPr fullCalcOnLoad="1"/>' : ''}</workbook>`)],
-    ['xl/styles.xml', encode(stylesXml)],
-    ...worksheets.map((xml, i): [string, Uint8Array] => [`xl/worksheets/sheet${i + 1}.xml`, encode(xml)]),
-  ]))
+      <Override PartName="/xl/worksheets/sheet${i}.xml" ContentType="${mime}.worksheet+xml"/>`)}</Types>`))
+  parts.set('_rels/.rels', encode(rels(relationship('rId1', 'officeDocument', 'xl/workbook.xml'))))
+  parts.set('xl/_rels/workbook.xml.rels', encode(rels(...Array.from({ length: n }, (_, i) => relationship(`rId${i + 1}`, 'worksheet', `worksheets/sheet${i + 1}.xml`)), relationship(`rId${n + 1}`, 'styles', 'styles.xml'))))
+  parts.set('xl/workbook.xml', encode(`<workbook xmlns="${spreadsheet}" xmlns:r="${office}"><sheets>${each(i => `<sheet name="${escape(names[i - 1])}" sheetId="${i}" r:id="rId${i}"/>`)}</sheets>${formulas ? '<calcPr fullCalcOnLoad="1"/>' : ''}</workbook>`))
+  parts.set('xl/styles.xml', encode(stylesXml))
+  for (let i = 0; i < layouts.length; i++) {
+    const { view, cols, data } = layouts[i]
+    const rows: string[] = []
+    for (const { number, cells } of data) {
+      rows.push(`<row r="${number}">${cells.map(({ xml, calc }) => typeof xml === 'string' ? xml : xml(results.get(calc as Formula))).join('')}</row>`)
+      if ((pending += cells.length) >= SLICE) { pending = 0; yield }
+    }
+    const xml = `<worksheet xmlns="${spreadsheet}">${view}${cols.length ? `<cols>${cols.join('')}</cols>` : ''}<sheetData>${rows.join('')}</sheetData></worksheet>`
+    yield
+    parts.set(`xl/worksheets/sheet${i + 1}.xml`, encode(xml))
+    yield
+  }
+  return yield* packSteps(parts)
 }
 
-export function readRows(bytes: Uint8Array, format: 'xlsx' | 'csv', options: Selection = {}): Cell[][] {
+export const readRows = (bytes: Uint8Array, format: 'xlsx' | 'csv', options: Selection = {}): Cell[][] => finish(readRowsSteps(bytes, format, options))
+
+// The same, as a job that yields while it expands and reads a workbook (see _job.ts).
+export function* readRowsSteps(bytes: Uint8Array, format: 'xlsx' | 'csv', options: Selection = {}): Job<Cell[][]> {
   if (bytes.length > maxBytes) throw Error('Choose a file up to 10 MiB.')
   const { start = 1, count = maxRows, sheet } = options
   if (!Number.isInteger(start) || start < 1 || start > maxRow) throw Error('Choose a valid starting row, beginning at 1.')
@@ -220,7 +250,7 @@ export function readRows(bytes: Uint8Array, format: 'xlsx' | 'csv', options: Sel
   if (format === 'csv') {
     if (sheet !== undefined) throw Error('CSV files have no sheet names.')
     readCsv(decode(bytes).replace(/^\uFEFF/, ''), append)
-  } else if (format === 'xlsx') readXlsx(bytes, sheet, options.requireSheet === true, append, options.onSheets)
+  } else if (format === 'xlsx') yield* readXlsxSteps(bytes, sheet, options.requireSheet === true, append, options.onSheets)
   else throw Error('Unsupported spreadsheet format.')
   while (rows.length && isEmpty(rows[rows.length - 1])) rows.pop()
   return rows
@@ -281,10 +311,10 @@ function relationships(xml: string, base: string): Map<string, { type: string, p
   return result
 }
 
-function sharedStrings(xml: string): string[] {
+function* sharedStrings(xml: string): Job<string[]> {
   const strings: string[] = []
   let current = '', inItem = false, inText = false, skipped = 0
-  parse(xml, {
+  yield* parseSteps(xml, {
     open(tag) {
       const name = localName(tag)
       if (name === 'si') { inItem = true; current = '' }
@@ -369,8 +399,8 @@ function isoDate(serial: number, is1904: boolean, ref: string): string {
 
 const columnName = columnLetters
 
-function readXlsx(bytes: Uint8Array, sheet: string | undefined, requireSheet: boolean, append: Append, onSheets?: (sheets: SheetName[]) => void) {
-  const parts = unpack(bytes)
+function* readXlsxSteps(bytes: Uint8Array, sheet: string | undefined, requireSheet: boolean, append: Append, onSheets?: (sheets: SheetName[]) => void): Job<void> {
+  const parts = yield* unpackSteps(bytes)
   const rels = relationships(part(parts, 'xl/_rels/workbook.xml.rels'), 'xl')
   const sheets: { name: string, hidden: boolean, kind: 'worksheet' | 'chart' | 'other', path: string }[] = []
   let is1904 = false
@@ -405,7 +435,7 @@ function readXlsx(bytes: Uint8Array, sheet: string | undefined, requireSheet: bo
     if (visible.length > 1) throw Error(`This workbook has several sheets: ${quoted(visible)}. Ask which one holds the approved prices, then name it in sheet.`)
   }
   const strings = [...rels.values()].find(rel => rel.type.endsWith('/sharedStrings'))
-  const shared = strings && parts.has(strings.path) ? sharedStrings(part(parts, strings.path)) : []
+  const shared = strings && parts.has(strings.path) ? yield* sharedStrings(part(parts, strings.path)) : []
   const styleRel = [...rels.values()].find(rel => rel.type.endsWith('/styles'))
   const dates = styleRel && parts.has(styleRel.path) ? dateStyles(part(parts, styleRel.path)) : new Set<number>()
 
@@ -430,7 +460,8 @@ function readXlsx(bytes: Uint8Array, sheet: string | undefined, requireSheet: bo
     }
     throw Error('The worksheet has a cell type that is not supported. Save plain text or numbers.')
   }
-  parse(part(parts, chosen.path), {
+  yield
+  yield* parseSteps(part(parts, chosen.path), {
     open(tag, a) {
       const name = localName(tag)
       if (name === 'row') {

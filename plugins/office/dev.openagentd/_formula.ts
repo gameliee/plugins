@@ -50,20 +50,24 @@ function tokenize(formula: string): Token[] {
   return tokens
 }
 
+const POWER = ['^'], PRODUCT = ['*', '/'], SUM = ['+', '-'], JOIN = ['&'], COMPARE = ['=', '<>', '<', '>', '<=', '>=']
 const cellRef = /^\$?([A-Za-z]{1,3})\$?([1-9]\d*)$/
 const columnRef = /^\$?([A-Za-z]{1,3})$/
-const columnNumber = (letters: string) => [...letters.toUpperCase()].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0)
-const validCell = (word: string) => {
+const columnNumber = (letters: string) => {
+  let n = 0
+  for (let i = 0; i < letters.length; i++) n = n * 26 + (letters.charCodeAt(i) & 31)
+  return n
+}
+// The row and column of a word that is a cell within the sheet, otherwise undefined.
+const cellOf = (word: string) => {
   const match = cellRef.exec(word)
-  return !!match && columnNumber(match[1]) <= lastColumn && Number(match[2]) <= lastRow
+  if (!match) return undefined
+  const col = columnNumber(match[1]), row = Number(match[2])
+  return col <= lastColumn && row <= lastRow ? { row, col } : undefined
 }
 const validColumn = (word: string) => {
   const match = columnRef.exec(word)
   return !!match && columnNumber(match[1]) <= lastColumn
-}
-const cellOf = (word: string) => {
-  const match = cellRef.exec(word)!
-  return { row: Number(match[2]), col: columnNumber(match[1]) }
 }
 
 // Returns the formula in the form Excel stores it: no leading =, no spaces, capital letters in
@@ -100,15 +104,16 @@ export function parseFormula(formula: string, sheets: string[]): { text: string,
   function reference(sheet?: string): Node {
     const first = peek()
     if (first?.kind !== 'word') throw Error('expected a cell such as A1 after the sheet name')
-    if (validCell(first.text)) {
+    const from = cellOf(first.text)
+    if (from) {
       out += first.text.toUpperCase(); at++
-      const from = cellOf(first.text)
       let to = from
       if (isOp(':')) {
         out += ':'; at++
-        if (peek()?.kind !== 'word' || !validCell(peek().text)) throw Error('a range needs a cell such as B9 after the colon')
+        const end = peek()?.kind === 'word' ? cellOf(peek().text) : undefined
+        if (!end) throw Error('a range needs a cell such as B9 after the colon')
         out += peek().text.toUpperCase()
-        to = cellOf(peek().text); at++
+        to = end; at++
       }
       return { kind: 'ref', sheet, row1: Math.min(from.row, to.row), col1: Math.min(from.col, to.col), row2: Math.max(from.row, to.row), col2: Math.max(from.col, to.col) }
     }
@@ -175,11 +180,11 @@ export function parseFormula(formula: string, sheets: string[]): { text: string,
     while (isOp('-') || isOp('+')) { signs.push(peek().text as '-' | '+'); out += peek().text; at++ }
     return signs.reduceRight<Node>((operand, op) => ({ kind: 'unary', op, operand }), percent())
   }
-  const power = () => level(['^'], sign)
-  const product = () => level(['*', '/'], power)
-  const sum = () => level(['+', '-'], product)
-  const join = () => level(['&'], sum)
-  const expression = (): Node => level(['=', '<>', '<', '>', '<=', '>='], join)
+  const power = () => level(POWER, sign)
+  const product = () => level(PRODUCT, power)
+  const sum = () => level(SUM, product)
+  const join = () => level(JOIN, sum)
+  const expression = (): Node => level(COMPARE, join)
 
   const ast = expression()
   if (at < tokens.length) throw Error(`unexpected "${tokens[at].text}"`)

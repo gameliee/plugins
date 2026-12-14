@@ -45,7 +45,7 @@ test('a workbook without formulas does not ask Excel to recalculate', () => {
   assert.doesNotMatch(text(unpack(one([['a', 1]])), 'xl/workbook.xml'), /calcPr/)
 })
 
-test('write_xlsx takes sheets, and read_rows shows the formulas it wrote', () => {
+test('write_xlsx takes sheets, and read_rows shows the formulas it wrote', async () => {
   const files = new Map()
   const api = {
     exists: path => files.has(path),
@@ -54,8 +54,8 @@ test('write_xlsx takes sheets, and read_rows shows the formulas it wrote', () =>
   }
   const tools = makeTools(s => new Uint8Array(Buffer.from(s, 'base64')))
   const call = (name, args) => tools.find(tool => tool.name === name).run(args, { files: api })
-  call('write_xlsx', { output: 'r.xlsx', sheets: [{ name: 'Orders', rows: orders, formats }, { name: 'Summary', rows: summary }] })
-  const result = JSON.parse(call('read_rows', { path: 'r.xlsx', sheet: 'Summary' }))
+  await call('write_xlsx', { output: 'r.xlsx', sheets: [{ name: 'Orders', rows: orders, formats }, { name: 'Summary', rows: summary }] })
+  const result = JSON.parse(await call('read_rows', { path: 'r.xlsx', sheet: 'Summary' }))
   assert.deepEqual(result.rows[1][1], { formula: 'SUMIF(Orders!C2:C7,A2,Orders!G2:G7)', value: 2970000 })
   assert.deepEqual(result.sheets, [{ name: 'Orders' }, { name: 'Summary' }])
   const schema = tools.find(tool => tool.name === 'write_xlsx').input
@@ -180,7 +180,7 @@ test('each sheet gets its own heading row, frozen; formulas count as 12 characte
   assert.doesNotMatch(b, /pane|s="1"/)
 })
 
-test('read_rows output can be written back: dates are YYYY-MM-DD text and formula cells may carry a value', () => {
+test('read_rows output can be written back: dates are YYYY-MM-DD text and formula cells may carry a value', async () => {
   const files = new Map()
   const api = {
     exists: path => files.has(path),
@@ -191,8 +191,8 @@ test('read_rows output can be written back: dates are YYYY-MM-DD text and formul
   const tool = name => tools.find(item => item.name === name)
   const call = (name, args) => tool(name).run(args, { files: api })
   assert.match(tool('read_rows').description, /date.*YYYY-MM-DD/i)
-  call('write_xlsx', { output: 'a.xlsx', sheets: [{ name: 'S', rows: [['Day', 'n', 'twice'], ['2026-12-01', 4, { formula: 'B2*2' }]], formats: ['date'] }] })
-  const { rows } = JSON.parse(call('read_rows', { path: 'a.xlsx' }))
+  await call('write_xlsx', { output: 'a.xlsx', sheets: [{ name: 'S', rows: [['Day', 'n', 'twice'], ['2026-12-01', 4, { formula: 'B2*2' }]], formats: ['date'] }] })
+  const { rows } = JSON.parse(await call('read_rows', { path: 'a.xlsx' }))
   assert.deepEqual(rows[1], ['2026-12-01', 4, { formula: 'B2*2', value: 8 }])
   // The schema accepts a formula cell with a value, as read_rows returns it, and the value is not trusted.
   const cell = tool('write_xlsx').input.properties.sheets.items.properties.rows.items.items
@@ -200,6 +200,6 @@ test('read_rows output can be written back: dates are YYYY-MM-DD text and formul
   assert.deepEqual(Object.keys(formulaCell.properties).sort(), ['formula', 'value'])
   assert.deepEqual(formulaCell.properties.value.type.slice().sort(), ['boolean', 'number', 'string'])
   rows[1][2].value = 999
-  call('write_xlsx', { output: 'b.xlsx', sheets: [{ name: 'S', rows, formats: ['date'] }] })
-  assert.deepEqual(JSON.parse(call('read_rows', { path: 'b.xlsx' })).rows, [['Day', 'n', 'twice'], ['2026-12-01', 4, { formula: 'B2*2', value: 8 }]])
+  await call('write_xlsx', { output: 'b.xlsx', sheets: [{ name: 'S', rows, formats: ['date'] }] })
+  assert.deepEqual(JSON.parse(await call('read_rows', { path: 'b.xlsx' })).rows, [['Day', 'n', 'twice'], ['2026-12-01', 4, { formula: 'B2*2', value: 8 }]])
 })

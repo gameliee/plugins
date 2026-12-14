@@ -26,7 +26,9 @@ type Scalar = Value | null | Err | Unknown
 const DIV0 = new Err('#DIV/0!'), VALUE = new Err('#VALUE!'), NUM = new Err('#NUM!')
 
 class Budget extends Error {}
-const maxWork = 5_000_000
+// Cell visits before it gives up: about half a second in the plugin runtime, which is 15 to 20 times slower than
+// Node and cannot yield inside a calculation. (A SUMIF in each of n rows over n rows costs 2 n^2.)
+const maxWork = 2_000_000
 const maxEdges = 1_000_000
 const maxText = 32767
 
@@ -159,6 +161,8 @@ function matches(cell: Scalar, c: Criterion): boolean | undefined {
     return c.op === '=' ? cell === c.flag : c.op === '<>' ? cell !== c.flag : undefined
   }
   if (typeof cell !== 'string') return unequal
+  // Equality needs no order: texts that differ, with or without a certain order, are unequal.
+  if (c.op === '=' || c.op === '<>') return ((cell as string).toLowerCase() === c.text) !== unequal
   const order = compareText(cell, c.text)
   // Texts that differ and have no certain order still differ.
   if (order === undefined) return c.op === '=' ? false : unequal ? true : undefined
