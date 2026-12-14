@@ -4,6 +4,8 @@ import { readRows, writeXlsx } from '../dev.openagentd/_sheet.ts'
 import { pack, unpack } from '../dev.openagentd/_archive.ts'
 import { workbook as sheets } from './files.mjs'
 
+// The writer takes sheets; most of these tests use one.
+const one = rows => writeXlsx([{ name: 'Sheet1', rows }])
 const csv = (text, options) => readRows(Buffer.from(text), 'csv', options)
 
 test('CSV preserves non-ASCII text, leading zeros, quoted delimiters, blank fields and multiline records', () => {
@@ -30,19 +32,19 @@ test('never truncates a full scan; an explicit selection can reach later records
 test('writes typed XLSX cells and preserves strings as literal text', () => {
   const rows = [[' =1 ', '=HYPERLINK("https://example.org")', 'Price < 1 & 2', '_x0041_'],
     [null, 1250000, true, -2.3], [], Array(27).fill('Sold')]
-  assert.deepEqual(readRows(writeXlsx(rows), 'xlsx'), rows)
+  assert.deepEqual(readRows(one(rows), 'xlsx'), rows)
 })
 
-test('writer refuses formulas, non-finite or imprecise values, invalid text and oversized tables', () => {
+test('writer refuses a formula that is not text, non-finite or imprecise values, invalid text and oversized tables', () => {
   for (const value of [{ formula: true }, Infinity, NaN, 9007199254740992, 'a\0', 'x'.repeat(32768)]) {
-    assert.throws(() => writeXlsx([[value]]))
+    assert.throws(() => one([[value]]))
   }
-  assert.throws(() => writeXlsx(Array(5001).fill(['a'])))
-  assert.throws(() => writeXlsx([Array(16385).fill('a')]))
+  assert.throws(() => one(Array(5001).fill(['a'])))
+  assert.throws(() => one([Array(16385).fill('a')]))
 })
 
 test('writer styles a text heading row, freezes it, sizes columns and separates thousands', () => {
-  const parts = unpack(writeXlsx([['sku', 'product', 'price_vnd'], ['DEN-01', 'Bamboo desk lamp', 1250000], ['X', 'y', 2.5]]))
+  const parts = unpack(one([['sku', 'product', 'price_vnd'], ['DEN-01', 'Bamboo desk lamp', 1250000], ['X', 'y', 2.5]]))
   const sheet = Buffer.from(parts.get('xl/worksheets/sheet1.xml')).toString()
   const styles = Buffer.from(parts.get('xl/styles.xml')).toString()
   assert.match(sheet, /<c r="A1" s="1" t="inlineStr">/)
@@ -55,12 +57,12 @@ test('writer styles a text heading row, freezes it, sizes columns and separates 
 })
 
 test('writer leaves a first row that holds numbers unstyled and unfrozen', () => {
-  const sheet = Buffer.from(unpack(writeXlsx([['Total', 12]])).get('xl/worksheets/sheet1.xml')).toString()
+  const sheet = Buffer.from(unpack(one([['Total', 12]])).get('xl/worksheets/sheet1.xml')).toString()
   assert.doesNotMatch(sheet, /pane|s="1"/)
 })
 
 function workbook(data) {
-  const parts = unpack(writeXlsx([['first']]))
+  const parts = unpack(one([['first']]))
   const add = (name, tag, xml) => parts.set(name, Buffer.from(Buffer.from(parts.get(name)).toString().replace(`</${tag}>`, xml + `</${tag}>`)))
   add('xl/workbook.xml', 'sheets', '<sheet name="Quotation" sheetId="7" r:id="rId7"/>')
   const type = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
@@ -73,12 +75,12 @@ function workbook(data) {
 }
 
 const sheet = 'Quotation'
-test('reads named sheets by relationship, preserves gaps and never substitutes formula results', () => {
+test('reads named sheets by relationship, preserves gaps and returns formulas with their cached results', () => {
   const bytes = workbook(`<row r="3"><c r="B3" t="s"><v>0</v></c><c><v>12.3E+5</v></c><c><f>B2+5</f><v>100</v></c></row>
     <row><c><f t="shared" si="1"/></c><c t="str"><v>100</v></c></row>`)
   assert.deepEqual(readRows(bytes, 'xlsx'), [['first']])
-  assert.deepEqual(readRows(bytes, 'xlsx', { sheet }), [[], [], [null, 'Red table', 1230000, { formula: true }], [{ formula: true }, { formula: true }]])
-  assert.deepEqual(readRows(bytes, 'xlsx', { sheet, start: 3, count: 1 }), [[null, 'Red table', 1230000, { formula: true }]])
+  assert.deepEqual(readRows(bytes, 'xlsx', { sheet }), [[], [], [null, 'Red table', 1230000, { formula: 'B2+5', value: 100 }], [{ formula: '' }, { formula: '', value: '100' }]])
+  assert.deepEqual(readRows(bytes, 'xlsx', { sheet, start: 3, count: 1 }), [[null, 'Red table', 1230000, { formula: 'B2+5', value: 100 }]])
   assert.throws(() => readRows(bytes, 'xlsx', { sheet: 'missing' }), /sheet/i)
   assert.throws(() => readRows(workbook('<row r="5001"><c><v>1</v></c></row>'), 'xlsx', { sheet }), /5,000/)
 })
@@ -245,4 +247,25 @@ test('decodes _xHHHH_ escapes in shared strings and keeps an escaped underscore 
   const strings = '<si><t>_x0041_bc</t></si><si><t>_x005F_x0041_</t></si><si><t>_x00zz_</t></si>'
   const data = '<row><c t="s"><v>0</v></c><c t="s"><v>1</v></c><c t="s"><v>2</v></c></row>'
   assert.deepEqual(readRows(book({ data, strings }), 'xlsx'), [['Abc', '_x0041_', '_x00zz_']])
+})
+
+test('formula cells give the formula text without = and the cached result when the file has one', () => {
+  const data = `<row r="1"><c r="A1"><f>SUM(C2:C4)</f><v>60</v></c><c r="B1" t="str"><f>"a"&amp;"&lt;b&gt;"</f><v>a&lt;b&gt;</v></c>
+    <c r="C1" t="b"><f>A1&gt;5</f><v>1</v></c><c r="D1"><f>NOW()</f></c><c r="E1"><f>A1/3</f><v>3.3000000000000003</v></c>
+    <c r="F1" t="str"><f>IF(A1,"","x")</f><v></v></c><c r="G1"><f>1+1</f><v>1e-999</v></c></row>`
+  assert.deepEqual(readRows(book({ data }), 'xlsx'), [[
+    { formula: 'SUM(C2:C4)', value: 60 }, { formula: '"a"&"<b>"', value: 'a<b>' }, { formula: 'A1>5', value: true },
+    { formula: 'NOW()' }, { formula: 'A1/3', value: 3.3 }, { formula: 'IF(A1,"","x")', value: '' }, { formula: '1+1' }]])
+})
+
+test('a formula cell with a date format returns its cached date as text', () => {
+  const styles = '<cellXfs><xf numFmtId="14"/></cellXfs>'
+  const data = '<row><c s="0"><f>A2+1</f><v>45000</v></c></row>'
+  assert.deepEqual(readRows(book({ styles, data }), 'xlsx'), [[{ formula: 'A2+1', value: '2023-03-15' }]])
+})
+
+test('an Excel error cell is still an error only when its row is selected', () => {
+  const data = '<row><c t="e"><f>1/0</f><v>#DIV/0!</v></c></row><row><c><v>2</v></c></row>'
+  assert.throws(() => readRows(book({ data }), 'xlsx'), /Excel error \(#DIV\/0!\)/)
+  assert.deepEqual(readRows(book({ data }), 'xlsx', { start: 2 }), [[2]])
 })

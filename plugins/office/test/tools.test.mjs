@@ -37,7 +37,7 @@ test("rejects non-workspace paths and unsupported extensions before accessing fi
     assert.throws(() => call("read_rows", { path }), /workspace|CSV/);
   }
   for (const output of ["../a.xlsx", "C:\\out.xlsx", "a.docx", "a.xlsm", "a.xlsx:stream.xlsx"]) {
-    assert.throws(() => call("write_xlsx", { output, rows: [[1]] }), /workspace|XLSX/);
+    assert.throws(() => call("write_xlsx", { output, sheets: [{ name: "Data", rows: [[1]] }] }), /workspace|XLSX/);
   }
   assert.equal(data.size, 0);
 });
@@ -58,7 +58,7 @@ test("refuses to replace a document, including one that appears during processin
     data.set(path, "Keep");
     return exists;
   };
-  assert.throws(() => call("write_xlsx", { output: "new.xlsx", rows: [[1]] }), /already exists/);
+  assert.throws(() => call("write_xlsx", { output: "new.xlsx", sheets: [{ name: "Data", rows: [[1]] }] }), /already exists/);
   assert.deepEqual([...data.values()], ["Keep", "Keep"]);
 });
 
@@ -73,7 +73,7 @@ test("returns selected CSV rows and writes literal text and numeric XLSX cells",
   assert.deepEqual(JSON.parse(selected).rows, [["A", "4"]]);
   const rows = [["Product", "Unit price"], ["=1+2", 125000]];
   const output = "Quotes/prices.xlsx";
-  assert.match(call("write_xlsx", { output, rows }), /prices\.xlsx/);
+  assert.match(call("write_xlsx", { output, sheets: [{ name: "Prices", rows }] }), /prices\.xlsx/);
   assert.ok(data.get(output) instanceof Uint8Array);
   assert.deepEqual(JSON.parse(call("read_rows", { path: output })).rows, rows);
 });

@@ -129,7 +129,7 @@ export function pack(parts: Map<string, Uint8Array>): Uint8Array {
   for (const [name, data] of parts) {
     validateMetadata(name, data);
     const filename = encode(name);
-    const compressed = deflateSync(data, { level: 1 });
+    const compressed = deflateSync(data, { level: 6 });
     const payload = compressed.length < data.length ? compressed : data;
     const header = new Uint8Array(30), central = new Uint8Array(46);
     const local = new DataView(header.buffer), record = new DataView(central.buffer);

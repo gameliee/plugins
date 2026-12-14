@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { crc32, deflateRawSync, inflateRawSync } from 'node:zlib';
 import { pack, unpack } from '../dev.openagentd/_archive.ts';
-import { inflateSync } from '../dev.openagentd/_deps.js';
+import { deflateSync, inflateSync } from '../dev.openagentd/_deps.js';
 
 // Independent one-part ZIP, including streaming writers that use a data descriptor.
 function archive(name, data, { method = 8, descriptor = false, size = data.length } = {}) {
@@ -123,4 +123,16 @@ test('refuses unaccounted bytes between the last entry and the central directory
   const { body, central } = split(archive('a', Buffer.from('test'), { method: 0 }));
   assert.equal(unpack(assemble(body, central, 1)).size, 1);
   assert.throws(() => unpack(assemble(Buffer.concat([body, Buffer.from('gap')]), central, 1)));
+});
+
+test('writes parts compressed well, not just fast: repeated words shrink below a fast deflate', () => {
+  let seed = 1;
+  const pick = n => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n;
+  const words = Array.from({ length: 300 }, (_, i) => 'w' + (i * 2654435761 % 100000).toString(36));
+  let text = '';
+  while (text.length < 200_000) text += words[pick(300)] + (pick(3) ? ' ' : '\n');
+  const data = Buffer.from(text.slice(0, 200_000));
+  const packed = pack(new Map([['a.xml', data]]));
+  assert.ok(packed.length < deflateSync(data, { level: 1 }).length / 2, `${packed.length} bytes`);
+  assert.deepEqual(Buffer.from(unpack(packed).get('a.xml')), data);
 });

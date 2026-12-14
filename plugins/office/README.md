@@ -7,8 +7,8 @@ workspace. The plugin never sends email and never writes to any remote service.
 
 | Tool | What it does |
 | --- | --- |
-| `read_rows` | Returns up to 5,000 rows from an `.xlsx` or UTF-8 `.csv`. Formula cells are marked, not calculated. For `.xlsx` it also returns `sheets`, the worksheet names in workbook order, with `hidden: true` on hidden ones. |
-| `write_xlsx` | Creates a new `.xlsx` from rows. Text stays text, even if it starts with `=`. A first row of text becomes a dark, frozen heading row; numbers get thousands separators and columns fit their contents. |
+| `read_rows` | Returns up to 5,000 rows from an `.xlsx` or UTF-8 `.csv`. A formula cell comes back as `{"formula": "SUM(C2:C4)"}`, with `"value"` (the result stored in the file, which `write_xlsx` and Excel both save) when the file has one; nothing is calculated. A date cell comes back as `YYYY-MM-DD` text (with a time, `YYYY-MM-DDThh:mm:ss`; a time alone, `hh:mm:ss`). For `.xlsx` it also returns `sheets`, the worksheet names in workbook order, with `hidden: true` on hidden ones. |
+| `write_xlsx` | Creates a new `.xlsx` with 1 to 20 sheets, each `{name, rows, formats?}`. Text stays text, even if it starts with `=`. A first row of text becomes a dark, frozen heading row; numbers get thousands separators and columns fit their contents. Cells can be formulas and columns can have formats (see below). |
 | `fill_docx` | Replaces `{{name}}` placeholders in a `.docx` and saves a new file. A line break (`\n`) in a value becomes a line break in Word; other control characters are refused. |
 | `docx_fields` | Read-only. Lists the `{{placeholders}}` of a `.docx` template, so the agent knows which values to ask for: `fields` (outside the item row) and, when a table row holds item placeholders, `item_fields`. Names appear once, in the order first seen in the body, then headers and footers. It refuses the same broken templates `fill_docx` refuses. |
 | `quotation` | Takes a customer name and 1 to 50 items (SKU and quantity), finds each exact SKU in a price list, fills a `.docx` template with one table row per item and writes a draft reply (`.txt`) from a reply template (`.txt`). |
@@ -66,14 +66,19 @@ Unit price (VND)". The agent passes them as `sku_column`, `product_column` and
 `price_column`; without them the columns must be called `sku`, `product` and
 `price_vnd`. A heading must appear once in the first row. Spaces at its ends
 and the way an accent is stored are ignored; letters and capitals must match.
-When the headings are not the defaults, the agent always confirms the SKU,
-product and before-tax price columns with you before it calls `quotation`, and
-it never uses a column whose heading says the price includes tax.
+When the headings are not the defaults, the agent uses the SKU, product and
+before-tax price columns when exactly one column of each is clearly the right
+one by its heading, and names them in its reply so you can check. If several
+columns could fit or the headings are unclear, it asks you before it calls
+`quotation`. It never uses a column whose heading says the price includes tax.
 
-An XLSX price list with more than one visible worksheet is refused until you
-say which sheet holds the approved prices; the message lists the visible sheet
-names. Hidden sheets and chart sheets do not count. CSV files and workbooks
-with one visible worksheet need no `sheet`.
+An XLSX price list with more than one visible worksheet is refused by the tool
+until a `sheet` is given; the message lists the visible sheet names. The agent
+passes the sheet itself when exactly one visible worksheet is clearly the
+approved or current price list by its name (for example "Prices 2026
+(approved)" next to "Prices 2025") and names it in its reply; otherwise it asks
+you. Hidden sheets and chart sheets do not count. CSV files and workbooks with
+one visible worksheet need no `sheet`.
 
 `quotation` takes:
 
@@ -115,6 +120,59 @@ of any item is missing or appears twice in the price list, the customer, items,
 reply template or DOCX template break these rules, when the price is missing or not a whole number, or when
 the price cell is a formula.
 
+## Writing a workbook
+
+```json
+{
+  "output": "report.xlsx",
+  "sheets": [
+    { "name": "Orders",
+      "rows": [["Order", "Date", "Product", "Qty", "Price", "VAT", "Total"],
+               ["A-1", "2026-12-01", "Lamp", 2, 450000, {"formula": "D2*E2*0.1"}, {"formula": "D2*E2+F2"}]],
+      "formats": ["text", "date", "text", "integer", "money", "money", "money"] },
+    { "name": "Summary",
+      "rows": [["Product", "Total"], ["Lamp", {"formula": "SUMIF(Orders!C2:C7,A2,Orders!G2:G7)"}]],
+      "formats": [null, "money"] }
+  ]
+}
+```
+
+- Sheet names: unique, 1 to 31 characters, none of `[ ] : * ? / \`. At most 5,000
+  rows and 100,000 cells across the workbook.
+- `formats` has one entry per column: `text` (keeps codes such as `007` as
+  text), `number` (`#,##0.00`), `integer` and `money` (`#,##0`, whole numbers
+  only, no currency symbol), `percent` (give 0.1 for 10%), `date` (give
+  `YYYY-MM-DD`; it is stored as a real date shown as `yyyy-mm-dd`), or `null`.
+  Without `formats`, whole numbers show as `#,##0` and others as `#,##0.00`.
+  A formula takes its column's format. The heading row is not formatted.
+- A formula is `{"formula": "SUM(C2:C9)"}`, with or without a leading `=`.
+  Only this is accepted: numbers, text in double quotes (up to 255
+  characters), `TRUE`/`FALSE`, cell references and ranges (`A1`, `$A$1`,
+  `A1:B9`, `A:A`), cells on another sheet of the same workbook (`Orders!A1`,
+  `'Order list'!A1:A9`), the operators `+ - * / ^ & = <> < > <= >=` and `%`,
+  parentheses, and the functions `SUM`, `SUMIF`, `SUMIFS`, `COUNT`, `COUNTA`,
+  `COUNTIF`, `COUNTIFS`, `AVERAGE`, `AVERAGEIF`, `MIN`, `MAX`, `ROUND`,
+  `ROUNDUP`, `ROUNDDOWN`, `ABS`, `IF`, `IFERROR`, `AND`, `OR`, `NOT`, up to
+  2,000 characters. Anything else (such as `HYPERLINK`, `INDIRECT`, other
+  workbooks, named ranges) is refused with the cell's name.
+  A cell as `read_rows` returns it, `{"formula": "...", "value": 8}`, is
+  accepted too, so rows can be written back as they were read; the `value` is
+  ignored and the formula is calculated again. Dates read as `YYYY-MM-DD` text,
+  which a `date` column takes back.
+- Each formula is saved with its calculated result, so Quick Look, Mail and
+  phone previews show the numbers and `read_rows` returns them as `value`. The
+  workbook still asks Excel to calculate everything again when it opens, so
+  Excel's own result is the one that counts. The plugin follows Excel's rules
+  (an empty cell is 0 or `""`; `SUM`, `AVERAGE`, `MIN`, `MAX` and `COUNT` skip
+  text and booleans in ranges; `ROUND` rounds half away from zero; text
+  compares without regard to capitals) and stores a result only when it is
+  sure to match. A formula that is circular, ends in an error that `IFERROR`
+  does not catch (such as `#DIV/0!`), uses `*`, `?` or `~` in a `SUMIF` or
+  `COUNTIF` criterion, or depends on something Excel may read differently
+  (text that might be a decimal or a date, a sort order that depends on the
+  language) is saved without a result, as are the formulas that use it; the
+  tool does not say so, and `read_rows` shows no `value` for them.
+
 ## What is preserved and what is not
 
 Preserved:
@@ -127,10 +185,16 @@ Preserved:
 
 Not preserved or not supported:
 
-- `write_xlsx` makes a plain workbook: values only, no formatting, one sheet.
-  It does not edit an existing workbook.
-- Formulas are never calculated and macros never run. Formula cells are
-  reported as formulas, not as values.
+- `write_xlsx` makes a plain workbook: formulas, number formats and a heading
+  row, but no colours, charts or merged cells. It does not edit an existing
+  workbook. A title row above the heading is not supported: the first row is
+  the heading or the data.
+- Macros never run, and `read_rows` does not calculate formulas: it reports a
+  formula cell as its formula text plus the result stored in the file, if any
+  (`write_xlsx` stores the results it can work out exactly; Excel stores its own).
+  The stored result may be out of date if someone edited the file without recalculating. For a
+  shared formula (Excel's fill-down) only the first cell has the text; the
+  others come back with `"formula": ""` and their cached value.
 - Placeholders in footnotes, endnotes and comments are not filled. A template
   with one there is refused, so a quotation never goes out half-filled. The
   same goes for the document properties (File > Info > Properties in Word) and
@@ -152,6 +216,10 @@ Not preserved or not supported:
 - A number in a spreadsheet with more than 15 digits before the decimal point is
   refused. Store long codes as text.
 - Output goes only to new files. If the output exists, the tool refuses.
+  The agent is also told never to replace, overwrite, move or rename over an
+  existing file by other means, shell included. To update a file, it writes the
+  result to a new file beside it (for example `prices-updated.xlsx`), says which
+  file holds the result, and leaves the original unchanged.
 
 ## Errors and recovery
 

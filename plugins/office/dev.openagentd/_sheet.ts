@@ -1,7 +1,11 @@
 import { decode, encode, escape, parse } from './_xml.ts'
 import { pack, unpack } from './_archive.ts'
+import { parseFormula } from './_formula.ts'
+import { calculate, type Formula, type Grid, type Value } from './_calc.ts'
 
-export type Cell = string | number | boolean | null | { formula: true }
+// A formula cell holds the formula text without the leading = ('' when the file keeps it elsewhere, as for a
+// shared formula) and, when the file stores one, the cached result.
+export type Cell = string | number | boolean | null | { formula: string, value?: number | string | boolean }
 // requireSheet: for an XLSX with several visible worksheets, refuse to guess; the caller must name one.
 // onSheets: receives the workbook's worksheets in order (XLSX only); hidden is set only for hidden ones.
 export type SheetName = { name: string, hidden?: true }
@@ -21,77 +25,170 @@ const packageNs = 'http://schemas.openxmlformats.org/package/2006'
 const mime = 'application/vnd.openxmlformats-officedocument.spreadsheetml'
 
 // Cell styles in the stylesheet written by writeXlsx.
-const HEADING = 1, WHOLE = 2, DECIMAL = 3
+const HEADING = 1, WHOLE = 2, DECIMAL = 3, PERCENT = 4, DATE = 5, TEXT = 6, NUMBER = 7
 
 const stylesXml = `<styleSheet xmlns="${spreadsheet}">
+  <numFmts count="2"><numFmt numFmtId="164" formatCode="yyyy-mm-dd"/><numFmt numFmtId="165" formatCode="#,##0.00"/></numFmts>
   <fonts count="2"><font><sz val="11"/><color rgb="FF1F2A30"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font></fonts>
   <fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF1F2A30"/><bgColor indexed="64"/></patternFill></fill></fills>
   <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
   <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
-  <cellXfs count="4"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/><xf numFmtId="3" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="4" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs>
+  <cellXfs count="8"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/><xf numFmtId="3" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="4" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="9" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="49" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="165" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs>
   <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
 </styleSheet>`
 
-function cellXml(value: Cell, row: number, column: number, heading = false): string {
-  let ref = String(row)
-  for (let i = column; i; i = Math.floor((i - 1) / 26)) ref = String.fromCharCode(65 + (i - 1) % 26) + ref
-  const style = heading ? HEADING : typeof value === 'number' ? (Number.isInteger(value) ? WHOLE : DECIMAL) : 0
-  const cell = `<c r="${ref}"${style ? ` s="${style}"` : ''}`
-  if (value === null) return `${cell}/>`
-  if (typeof value === 'boolean') return `${cell} t="b"><v>${Number(value)}</v></c>`
+export type Format = 'text' | 'number' | 'integer' | 'money' | 'percent' | 'date'
+export type SheetInput = { name: string, rows: Cell[][], formats?: (Format | null)[] }
+const formatNames = ['text', 'number', 'integer', 'money', 'percent', 'date']
+const maxSheets = 20
+
+const columnLetters = (column: number) => {
+  let name = ''
+  for (let i = column; i; i = Math.floor((i - 1) / 26)) name = String.fromCharCode(65 + (i - 1) % 26) + name
+  return name
+}
+
+// Excel serial of an ISO date, or undefined when the text is not a real date from 1900-03-01 on.
+function dateSerial(text: unknown): number | undefined {
+  const match = typeof text === 'string' ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(text) : null
+  if (!match) return undefined
+  const time = Date.UTC(+match[1], +match[2] - 1, +match[3])
+  const date = new Date(time)
+  if (date.toISOString().slice(0, 10) !== text || time < Date.UTC(1900, 2, 1)) return undefined
+  return Math.round((time - Date.UTC(1899, 11, 30)) / 86400000)
+}
+
+function checkSheetName(name: unknown): string {
+  if (typeof name !== 'string' || !name.trim() || name.length > 31 || /[[\]:*?/\\\x00-\x1f]/.test(name) || name.startsWith("'") || name.endsWith("'")) {
+    throw Error('A sheet name must be 1 to 31 characters, not blank, with none of [ ] : * ? / \\ and no apostrophe at its start or end.')
+  }
+  return name
+}
+
+// A written cell: its XML (for a formula, a function of the calculated result, which may be missing), its width
+// in characters, and what _calc.ts sees in it: the value, null for an empty cell, or the formula.
+type Written = { xml: string | ((result?: Value) => string), width: number, calc: Value | null | Formula }
+
+// One cell. `format` is the column's format.
+function cellXml(value: Cell, ref: string, where: string, format: Format | null, heading: boolean, sheets: string[]): Written {
+  if (heading) format = null
+  const open = (style: number) => `<c r="${ref}"${style ? ` s="${style}"` : ''}`
+  if (value === null) return { xml: `${open(heading ? HEADING : 0)}/>`, width: 0, calc: null }
+  if (typeof value === 'object') {
+    if (Array.isArray(value) || typeof value.formula !== 'string' || Object.keys(value).some(key => key !== 'formula' && key !== 'value')) {
+      throw Error(`Cell ${where} must be text, a number, true or false, empty, or {"formula": "..."}.`)
+    }
+    let parsed: ReturnType<typeof parseFormula>
+    try { parsed = parseFormula(value.formula, sheets) } catch (error) {
+      throw Error(`Cell ${where} has a formula that is not allowed: ${(error as Error).message}. Use only numbers, cell references, + - * / ^ & comparisons, and SUM, SUMIF, SUMIFS, COUNT, COUNTA, COUNTIF, COUNTIFS, AVERAGE, AVERAGEIF, MIN, MAX, ROUND, ROUNDUP, ROUNDDOWN, ABS, IF, IFERROR, AND, OR, NOT.`)
+    }
+    const style = { number: NUMBER, integer: WHOLE, money: WHOLE, percent: PERCENT, date: DATE }[format as string] ?? 0
+    const f = `<f>${escape(parsed.text)}</f>`
+    const xml = (result?: Value) => typeof result === 'number' ? `${open(style)}>${f}<v>${result}</v></c>`
+      : typeof result === 'boolean' ? `${open(style)} t="b">${f}<v>${Number(result)}</v></c>`
+      : typeof result === 'string' ? `${open(style)} t="str">${f}<v>${escape(result)}</v></c>`
+      : `${open(style)}>${f}</c>`
+    return { xml, width: 12, calc: { ast: parsed.ast } }
+  }
+  if (typeof value === 'boolean') return { xml: `${open(0)} t="b"><v>${Number(value)}</v></c>`, width: 5, calc: value }
+  if (format === 'date') {
+    const serial = dateSerial(value)
+    if (serial === undefined) throw Error(`Cell ${where} is in a date column, so write it as a real date, YYYY-MM-DD, from 1900-03-01 to 9999-12-31.`)
+    return { xml: `${open(DATE)}><v>${serial}</v></c>`, width: 10, calc: serial }
+  }
+  if (typeof value === 'number' && Number.isFinite(value) && Math.abs(value) < 1e15) {
+    if (format === 'text') value = String(value)
+    else {
+      if ((format === 'integer' || format === 'money') && !Number.isInteger(value)) {
+        throw Error(`Cell ${where} is ${value}, but ${format} columns show whole numbers. Round it, or use the number format.`)
+      }
+      const style = format === 'percent' ? PERCENT : format === 'integer' || format === 'money' ? WHOLE
+        : Number.isInteger(value) ? WHOLE : format === 'number' ? NUMBER : DECIMAL
+      // Width: the digits, a thousands separator for each group of three, and any sign or decimals.
+      const digits = String(Math.trunc(Math.abs(value))).length
+      return { xml: `${open(style)}><v>${value}</v></c>`, width: String(value).length + Math.floor((digits - 1) / 3), calc: value }
+    }
+  }
   if (typeof value === 'string' && value.length <= 32767) {
     // A leading = must remain text, and Excel reserves _xHHHH_ for escaped characters.
     const text = escape(value).replace(/_(?=x[\da-f]{4}_)/gi, '_x005F_')
-    return `${cell} t="inlineStr"><is><t xml:space="preserve">${text}</t></is></c>`
+    return {
+      xml: `${open(heading ? HEADING : format === 'text' ? TEXT : 0)} t="inlineStr"><is><t xml:space="preserve">${text}</t></is></c>`,
+      width: Math.max(...value.split('\n').map(line => [...line].length)),
+      calc: value,
+    }
   }
-  if (typeof value === 'number' && Number.isFinite(value) && Math.abs(value) < 1e15) {
-    return `${cell}><v>${value}</v></c>`
-  }
-  throw Error(`Use plain text up to 32,767 characters or a number under 15 whole digits in ${ref}.`)
+  throw Error(`Use plain text up to 32,767 characters or a number under 15 whole digits in cell ${where}.`)
 }
 
-// Plain look applied to every new workbook: a dark heading row (when the first row is all text) that
-// stays in view, thousands separators on numbers, and columns wide enough for their contents.
-export function writeXlsx(rows: Cell[][]): Uint8Array {
-  if (!Array.isArray(rows) || !rows.length || rows.length > maxRows) throw Error('Supply 1 to 5,000 rows.')
-  const heading = Array.isArray(rows[0]) && rows[0].length > 0 && rows[0].every(value => value === null || typeof value === 'string')
-    && rows[0].some(value => typeof value === 'string' && value.trim() !== '')
-  const widths: number[] = []
-  let count = 0, size = 0
-  const data = rows.map((row, i) => {
-    if (!Array.isArray(row) || row.length > maxColumn || (count += row.length) > maxCells) {
-      throw Error('Use row arrays with at most 16,384 columns and 100,000 cells in total.')
+// Plain look applied to every new workbook: per sheet, a dark heading row (when the first row is all text)
+// that stays in view, number formats, and columns wide enough for their contents. Each formula is stored with
+// its calculated result when that can be known exactly (see _calc.ts), and the workbook asks Excel to calculate
+// them again when it opens.
+export function writeXlsx(sheets: SheetInput[]): Uint8Array {
+  if (!Array.isArray(sheets) || !sheets.length || sheets.length > maxSheets) throw Error('Supply 1 to 20 sheets.')
+  const names = sheets.map(sheet => checkSheetName(sheet?.name))
+  const unique = new Set(names.map(name => name.toLowerCase()))
+  if (unique.size !== names.length) throw Error('Sheet names must be unique, ignoring capitals.')
+  let count = 0, size = 0, total = 0, formulas = false
+  const grids: Grid[] = []
+  const layouts = sheets.map(({ name, rows, formats }) => {
+    if (!Array.isArray(rows) || !rows.length) throw Error(`Sheet "${name}" needs rows: a list with at least one row.`)
+    if ((total += rows.length) > maxRows) throw Error('Supply at most 5,000 rows in total.')
+    const columns = Math.max(...rows.map(row => Array.isArray(row) ? row.length : 0))
+    if (formats !== undefined && (!Array.isArray(formats) || formats.length > columns || formats.some(f => f !== null && !formatNames.includes(f as string)))) {
+      throw Error(`The formats of sheet "${name}" must be a list with one entry per column (${columns}), each one of ${formatNames.join(', ')} or null.`)
     }
-    const cells = row.map((value, j) => {
-      const xml = cellXml(value, i + 1, j + 1, heading && i === 0)
-      if ((size += xml.length) > maxBytes) throw Error('Split this spreadsheet into smaller files.')
-      // Display width: the longest text line, or a number with its thousands separators.
-      const digits = typeof value === 'number' ? String(Math.trunc(Math.abs(value))).length : 0
-      const width = typeof value === 'number' ? String(value).length + Math.floor((digits - 1) / 3)
-        : typeof value === 'string' ? Math.max(...value.split('\n').map(line => [...line].length)) : 0
-      widths[j] = Math.max(widths[j] ?? 0, width)
-      return xml
+    const heading = Array.isArray(rows[0]) && rows[0].length > 0 && rows[0].every(value => value === null || typeof value === 'string')
+      && rows[0].some(value => typeof value === 'string' && value.trim() !== '')
+    const widths: number[] = []
+    const grid: Grid = []
+    grids.push(grid)
+    const data = rows.map((row, i) => {
+      if (!Array.isArray(row) || row.length > maxColumn || (count += row.length) > maxCells) {
+        throw Error('Use row arrays with at most 16,384 columns and 100,000 cells in total.')
+      }
+      const calcs: Grid[number] = []
+      const cells = row.map((value, j) => {
+        const ref = columnLetters(j + 1) + (i + 1)
+        const written = cellXml(value, ref, `${ref} on sheet "${name}"`, formats?.[j] ?? null, heading && i === 0, names)
+        const { xml, width, calc } = written
+        if ((size += (typeof xml === 'string' ? xml : xml()).length) > maxBytes) throw Error('Split this spreadsheet into smaller files.')
+        if (typeof value === 'object' && value) formulas = true
+        widths[j] = Math.max(widths[j] ?? 0, width)
+        calcs[j] = calc
+        return written
+      })
+      grid.push(calcs)
+      return { number: i + 1, cells }
     })
-    return `<row r="${i + 1}">${cells.join('')}</row>`
+    const cols = widths.map((width, j) => `<col min="${j + 1}" max="${j + 1}" width="${Math.min(Math.max(width + 3, 9), 60)}" customWidth="1"/>`)
+    const view = heading
+      ? '<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>'
+      : ''
+    return { view, cols, data }
+  })
+  const results = calculate(names.map((name, i) => ({ name, rows: grids[i] })))
+  const worksheets = layouts.map(({ view, cols, data }) => {
+    const rows = data.map(({ number, cells }) => `<row r="${number}">${cells.map(({ xml, calc }) => typeof xml === 'string' ? xml : xml(results.get(calc as Formula))).join('')}</row>`)
+    return `<worksheet xmlns="${spreadsheet}">${view}${cols.length ? `<cols>${cols.join('')}</cols>` : ''}<sheetData>${rows.join('')}</sheetData></worksheet>`
   })
   const relationship = (id: string, type: string, target: string) => `<Relationship Id="${id}" Type="${office}/${type}" Target="${target}"/>`
   const rels = (...items: string[]) => `<Relationships xmlns="${packageNs}/relationships">${items.join('')}</Relationships>`
-  const columns = widths.map((width, j) => `<col min="${j + 1}" max="${j + 1}" width="${Math.min(Math.max(width + 3, 9), 60)}" customWidth="1"/>`)
-  const view = heading
-    ? '<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>'
-    : ''
+  const n = sheets.length
+  const each = (make: (i: number) => string) => Array.from({ length: n }, (_, i) => make(i + 1)).join('')
   return pack(new Map([
     ['[Content_Types].xml', encode(`<Types xmlns="${packageNs}/content-types">
       <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
       <Default Extension="xml" ContentType="application/xml"/>
       <Override PartName="/xl/workbook.xml" ContentType="${mime}.sheet.main+xml"/>
-      <Override PartName="/xl/styles.xml" ContentType="${mime}.styles+xml"/>
-      <Override PartName="/xl/worksheets/sheet1.xml" ContentType="${mime}.worksheet+xml"/></Types>`)],
+      <Override PartName="/xl/styles.xml" ContentType="${mime}.styles+xml"/>${each(i => `
+      <Override PartName="/xl/worksheets/sheet${i}.xml" ContentType="${mime}.worksheet+xml"/>`)}</Types>`)],
     ['_rels/.rels', encode(rels(relationship('rId1', 'officeDocument', 'xl/workbook.xml')))],
-    ['xl/_rels/workbook.xml.rels', encode(rels(relationship('rId1', 'worksheet', 'worksheets/sheet1.xml'), relationship('rId2', 'styles', 'styles.xml')))],
-    ['xl/workbook.xml', encode(`<workbook xmlns="${spreadsheet}" xmlns:r="${office}"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>`)],
+    ['xl/_rels/workbook.xml.rels', encode(rels(...Array.from({ length: n }, (_, i) => relationship(`rId${i + 1}`, 'worksheet', `worksheets/sheet${i + 1}.xml`)), relationship(`rId${n + 1}`, 'styles', 'styles.xml')))],
+    ['xl/workbook.xml', encode(`<workbook xmlns="${spreadsheet}" xmlns:r="${office}"><sheets>${each(i => `<sheet name="${escape(names[i - 1])}" sheetId="${i}" r:id="rId${i}"/>`)}</sheets>${formulas ? '<calcPr fullCalcOnLoad="1"/>' : ''}</workbook>`)],
     ['xl/styles.xml', encode(stylesXml)],
-    ['xl/worksheets/sheet1.xml', encode(`<worksheet xmlns="${spreadsheet}">${view}${columns.length ? `<cols>${columns.join('')}</cols>` : ''}<sheetData>${data.join('')}</sheetData></worksheet>`)],
+    ...worksheets.map((xml, i): [string, Uint8Array] => [`xl/worksheets/sheet${i + 1}.xml`, encode(xml)]),
   ]))
 }
 
@@ -270,11 +367,7 @@ function isoDate(serial: number, is1904: boolean, ref: string): string {
   return seconds ? `${date}T${time}` : date
 }
 
-const columnName = (column: number) => {
-  let name = ''
-  for (let i = column; i; i = Math.floor((i - 1) / 26)) name = String.fromCharCode(65 + (i - 1) % 26) + name
-  return name
-}
+const columnName = columnLetters
 
 function readXlsx(bytes: Uint8Array, sheet: string | undefined, requireSheet: boolean, append: Append, onSheets?: (sheets: SheetName[]) => void) {
   const parts = unpack(bytes)
@@ -317,8 +410,26 @@ function readXlsx(bytes: Uint8Array, sheet: string | undefined, requireSheet: bo
   const dates = styleRel && parts.has(styleRel.path) ? dateStyles(part(parts, styleRel.path)) : new Set<number>()
 
   let rowNumber = 0, row: Cell[] = [], column = 0
-  let type = '', style = -1, formula = false, value: string | undefined, text = '', hasText = false
-  let inCell = false, inValue = false, inText = false, skipped = 0, rowOpen = false
+  let type = '', style = -1, formula: string | undefined, value: string | undefined, text = '', hasText = false
+  let inCell = false, inFormula = false, inValue = false, inText = false, skipped = 0, rowOpen = false
+  // The value stored in the current cell, as plain data.
+  const plain = (ref: string): Cell => {
+    if (type === 'inlineStr') return hasText ? unescapeText(text) : null
+    if (value === undefined || (value === '' && type === 'n')) return null
+    if (type === 'n') {
+      const n = number(value)
+      return dates.has(style) ? isoDate(n, is1904, ref) : n
+    }
+    if (type === 'b') {
+      if (value !== '0' && value !== '1') throw Error('A spreadsheet yes/no cell is not valid.')
+      return value === '1'
+    }
+    if (type === 's') {
+      if (!/^\d+$/.test(value) || Number(value) >= shared.length) throw Error('A spreadsheet text cell points to missing shared text.')
+      return shared[Number(value)]
+    }
+    throw Error('The worksheet has a cell type that is not supported. Save plain text or numbers.')
+  }
   parse(part(parts, chosen.path), {
     open(tag, a) {
       const name = localName(tag)
@@ -335,42 +446,40 @@ function readXlsx(bytes: Uint8Array, sheet: string | undefined, requireSheet: bo
         }
         if (next <= column || next > maxColumn) throw Error('Worksheet cells must be in increasing column order, within column XFD.')
         column = next; type = a.t ?? 'n'; style = a.s === undefined ? -1 : Number(a.s)
-        formula = false; value = undefined; text = ''; hasText = false; inCell = true
+        formula = undefined; value = undefined; text = ''; hasText = false; inCell = true
       } else if (!inCell) return
       else if (name === 'f') {
         if (a.t === 'array' || a.t === 'dataTable') throw Error('Array formulas are not supported. Replace them with plain values.')
-        formula = true
+        formula = ''; inFormula = true
       } else if (name === 'v') { inValue = true; value = '' }
       else if (name === 'rPh' || name === 'phoneticPr') skipped++
       else if (name === 't' && type === 'inlineStr' && !skipped) { inText = true; hasText = true }
     },
     text(chunk) {
-      if (inValue) value += chunk
+      if (inFormula) formula += chunk
+      else if (inValue) value += chunk
       else if (inText) text += chunk
     },
     close(tag) {
       const name = localName(tag)
       if (name === 'v') inValue = false
+      else if (name === 'f') inFormula = false
       else if (name === 't') inText = false
       else if (name === 'rPh' || name === 'phoneticPr') skipped--
       else if (name === 'c' && inCell) {
         inCell = false
         let cell: Cell
         const ref = columnName(column) + rowNumber
-        if (formula || type === 'str') cell = { formula: true }
-        else if (type === 'inlineStr') cell = hasText ? unescapeText(text) : null
-        else if (value === undefined || (value === '' && type === 'n')) cell = null
-        else if (type === 'n') {
-          const n = number(value)
-          cell = dates.has(style) ? isoDate(n, is1904, ref) : n
-        } else if (type === 'b') {
-          if (value !== '0' && value !== '1') throw Error('A spreadsheet yes/no cell is not valid.')
-          cell = value === '1'
-        } else if (type === 's') {
-          if (!/^\d+$/.test(value) || Number(value) >= shared.length) throw Error('A spreadsheet text cell points to missing shared text.')
-          cell = shared[Number(value)]
-        } else if (type === 'e') cell = errorCell(ref, value)
-        else throw Error('The worksheet has a cell type that is not supported. Save plain text or numbers.')
+        if (type === 'e' && value !== undefined) cell = errorCell(ref, value, formula)
+        else if (formula === undefined && type !== 'str') cell = plain(ref)
+        else {
+          cell = { formula: formula ?? '' }
+          // A cached result that cannot be read exactly is left out; the formula is what matters.
+          try {
+            const cached = type === 'str' ? (value === undefined ? undefined : unescapeText(value)) : plain(ref)
+            if (cached !== null && cached !== undefined) cell.value = cached as string | number | boolean
+          } catch { /* no cached value */ }
+        }
         row[column - 1] = cell
       } else if (name === 'row' && rowOpen) {
         rowOpen = false
@@ -382,8 +491,8 @@ function readXlsx(bytes: Uint8Array, sheet: string | undefined, requireSheet: bo
 
 // An Excel error is only a problem when its row is selected, so reading is deferred to readRows.
 const errors = new WeakMap<object, string>()
-function errorCell(ref: string, value: string): Cell {
-  const cell = { formula: true } as { formula: true }
+function errorCell(ref: string, value: string, formula = ''): Cell {
+  const cell = { formula }
   errors.set(cell, `Cell ${ref} has an Excel error (${value.trim()}). Fix it in Excel and try again.`)
   return cell
 }

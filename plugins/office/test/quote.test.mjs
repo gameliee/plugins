@@ -51,7 +51,7 @@ test('Vietnamese names survive in the fields and the reply', () => {
 })
 
 test('a missing, ambiguous or computed price never becomes a quote', () => {
-  const formula = { formula: true }
+  const formula = { formula: 'B2*2', value: 5 }
   for (const rows of [[], [header], [header, ['den-01', 'Other', 9]], [header, item, item],
     [[...header, 'price_vnd'], [...item, 999]], [header, item, [formula, 'Other', 1]]]) {
     assert.throws(() => run(rows), /price|SKU/)
@@ -72,14 +72,14 @@ test('one bad SKU among several stops the whole quotation and is named', () => {
 })
 
 test('a formula price says so; other bad prices keep the general message', () => {
-  assert.throws(() => run([header, [item[0], item[1], { formula: true }]]),
+  assert.throws(() => run([header, [item[0], item[1], { formula: 'B2*2', value: 5000 }]]),
     { message: 'The price for DEN-01 is a formula. Type the approved before-tax price as a plain number in the price list and try again.' })
   for (const price of [null, '=2+2', '1.000', -1, 0, 1.2]) {
     assert.throws(() => run([header, [item[0], item[1], price]]),
       { message: 'Enter a positive whole VND price for DEN-01, without separators or formulas.' })
   }
   // A formula price on another SKU does not matter.
-  assert.doesNotThrow(() => run([header, item, ['DEN-02', 'Other', { formula: true }]]))
+  assert.doesNotThrow(() => run([header, item, ['DEN-02', 'Other', { formula: 'B2*2' }]]))
 })
 
 test('the same SKU twice in the items is refused', () => {
