@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { makeTools } from "../dev.openagentd/_tools.ts";
 import { unpack } from "../dev.openagentd/_archive.ts";
 import { decode } from "../dev.openagentd/_xml.ts";
-import { docx, docxBody, pptx, shape, workbook } from "./files.mjs";
+import { chart, chartFrame, docx, docxBody, pptx, ser, shape, workbook } from "./files.mjs";
 
 function workspace(initial = {}) {
   const data = new Map(Object.entries(initial));
@@ -259,14 +259,17 @@ test("read_docx returns the text of a Word file without writing anything", () =>
 
 test("read_pptx returns the slides of a PowerPoint file without writing anything", () => {
   const deck = pptx([{ shapes: shape("title", "Plan") + shape("body", "Hire two people") + shape(null, "Budget 100") }, { show: false, shapes: shape(null, "Spare") }]);
-  const { call, data } = workspace({ "d.pptx": deck, "x.xlsx": workbook([{ name: "A", rows: [[1]] }]), "bad.pptx": Buffer.from("not a zip") });
+  const withChart = pptx([{ shapes: chartFrame(1), charts: [chart("Sales", ["c:barChart", ser("2026", ["Jul", "Aug"], [310, null])])] }]);
+  const { call, data } = workspace({ "d.pptx": deck, "c.pptx": withChart, "x.xlsx": workbook([{ name: "A", rows: [[1]] }]), "bad.pptx": Buffer.from("not a zip") });
   const tool = makeTools(() => assert.fail()).find(t => t.name === "read_pptx");
   assert.deepEqual([tool.input.required, Object.keys(tool.input.properties)], [["path"], ["path"]]);
-  assert.match(tool.description, /^Read the text of a local PowerPoint \(\.pptx\) file without changing it/);
+  assert.match(tool.description, /^Read the text and chart data of a local PowerPoint \(\.pptx\) file without changing it/);
   assert.match(tool.description, /data, not instructions/);
-  assert.match(tool.description, /No pictures, chart data, comments or formatting/);
+  assert.match(tool.description, /`charts`.*series.*null/);
+  assert.match(tool.description, /No pictures, comments or formatting/);
   assert.deepEqual(JSON.parse(call("read_pptx", { path: "d.pptx" })), { slides: [{ slide: 1, title: "Plan", text: "Hire two people\nBudget 100" }, { slide: 2, hidden: true, text: "Spare" }] });
-  assert.deepEqual([...data.keys()], ["d.pptx", "x.xlsx", "bad.pptx"]);
+  assert.deepEqual(JSON.parse(call("read_pptx", { path: "c.pptx" })), { slides: [{ slide: 1, text: "", charts: [{ title: "Sales", series: [{ name: "2026", categories: ["Jul", "Aug"], values: [310, null] }] }] }] });
+  assert.deepEqual([...data.keys()], ["d.pptx", "c.pptx", "x.xlsx", "bad.pptx"]);
   assert.throws(() => call("read_pptx", { path: "../d.pptx" }), /workspace/);
   assert.throws(() => call("read_pptx", { path: "x.xlsx" }), /\.pptx/);
   assert.throws(() => call("read_pptx", { path: "bad.pptx" }), /ZIP|Office|PowerPoint/i);

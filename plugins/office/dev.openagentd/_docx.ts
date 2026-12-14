@@ -1,4 +1,5 @@
 import { pack, unpack } from "./_archive.ts";
+import { chartSize, chartsOf, type Chart } from "./_chart.ts";
 import { decode, encode, escape, parse } from "./_xml.ts";
 
 const MAX_VALUE = 2000;
@@ -158,7 +159,7 @@ function fillPart(xml: string, fill: Fill, label: string): string {
       }
       if (name === "w:tr") { rowStack.push(rows.push({ start: xml.lastIndexOf("<", end - 1), end }) - 1); }
       else if (name === "w:p") { stack.push([]); trackedStack.push(false); breakStack.push([]); rowsOfParagraph.push([...rowStack]); deleted = ""; }
-      else if ((name === "w:ins" || name === "w:del") && trackedStack.length) trackedStack[trackedStack.length - 1] = true;
+      else if ((name === "w:ins" || name === "w:del" || name === "w:moveFrom" || name === "w:moveTo") && trackedStack.length) trackedStack[trackedStack.length - 1] = true;
       else if (name === "w:t" && stack.length) {
         current = { open: xml.lastIndexOf("<", end - 1), start: end, end, attrs, name, text: "" };
       } else if (name === "w:delText") inDelText = true;
@@ -344,58 +345,160 @@ export function docxFields(bytes: Uint8Array, itemNames: string[]): { fields: st
 
 export const MAX_TEXT = 200000;
 
+type Change = { kind: "inserted" | "deleted"; text: string; author?: string; date?: string; paragraph: string };
+type Comment = { author?: string; date?: string; text: string; on?: string };
+type TextPart = { part: "body" | "header" | "footer"; text: string; charts?: Chart[]; changes?: Change[] };
+
+const COMMENT_ON = 500;
+
 // The plain text of one part: a line per paragraph, a table row per line with its cells joined by
-// " | ", a line break as \n and a tab as \t. Text deleted by a tracked change and the fallback copy
-// of a text box are left out.
-function partText(xml: string): string {
+// " | ", a line break as \n and a tab as \t. Text deleted or moved away by a tracked change and the fallback copy
+// of a text box are left out of `text`. `changes` lists the tracked insertions and deletions in
+// document order, each with the line of `text` it sits in (the row, in a table). `ranges` is the text
+// under each comment range, by comment id in the order the ranges start. `charts` are the relationship
+// ids of the charts the part shows, in document order (a chart in a deleted run is not shown).
+function partText(xml: string): { text: string; changes: Change[]; ranges: Map<string, string>; charts: string[] } {
   // A frame is a paragraph (its text), a table, a row (its cells) or any other container (its lines).
-  type Frame = { name: string; text: string; lines: string[] };
-  const stack: Frame[] = [{ name: "", text: "", lines: [] }];
-  let inText = false;
+  // `pending` are changes whose line is not known yet.
+  type Frame = { name: string; text: string; lines: string[]; pending: Change[] };
+  const stack: Frame[] = [{ name: "", text: "", lines: [], pending: [] }];
+  const changes: Change[] = [];
+  const ranges = new Map<string, string>();
+  const charts: string[] = [];
+  const live = new Set<string>(); // ranges that have started and not ended
+  // Open w:ins, w:del, w:moveFrom and w:moveTo elements, innermost last.
+  const tracking: Change[] = [];
+  let inText: "" | "w:t" | "w:delText" = "";
   let skip = 0;
   const top = () => stack[stack.length - 1];
+  const add = (value: string) => {
+    top().text += value;
+    for (const id of live) ranges.set(id, ranges.get(id)! + value);
+  };
+  // Inside a deletion or a move away, nothing is part of the accepted text.
+  const removed = () => tracking.some(c => c.kind === "deleted");
+  // What a tab, a line break or a hyphen adds to the text and to the innermost tracked change.
+  const mark = (value: string) => {
+    if (!removed()) add(value);
+    if (tracking.length) tracking[tracking.length - 1].text += value;
+  };
+  const container = (name: string) => name === "w:p" || name === "w:tbl" || name === "w:tr" || name === "w:tc" || name === "w:txbxContent";
   parse(xml, {
     open(name, attrs) {
       if (skip || name === "mc:Fallback") { skip++; return; }
-      if (name === "w:t") inText = true;
-      else if (name === "w:tab") top().text += "\t";
-      else if (name === "w:cr" || (name === "w:br" && (!attrs["w:type"] || attrs["w:type"] === "textWrapping"))) top().text += "\n";
-      else if (name === "w:noBreakHyphen") top().text += "-";
-      else if (name === "w:p" || name === "w:tbl" || name === "w:tr" || name === "w:tc" || name === "w:txbxContent") stack.push({ name, text: "", lines: [] });
+      if (name === "w:t" || name === "w:delText") inText = name;
+      else if (name === "w:tab") mark("\t");
+      else if (name === "w:cr" || (name === "w:br" && (!attrs["w:type"] || attrs["w:type"] === "textWrapping"))) mark("\n");
+      else if (name === "w:noBreakHyphen") mark("-");
+      else if (name === "c:chart") { if (attrs["r:id"] && !removed()) charts.push(attrs["r:id"]); }
+      else if (name === "w:ins" || name === "w:moveTo" || name === "w:del" || name === "w:moveFrom") {
+        const change: Change = { kind: name === "w:ins" || name === "w:moveTo" ? "inserted" : "deleted", text: "", paragraph: "" };
+        if (attrs["w:author"]) change.author = attrs["w:author"];
+        if (attrs["w:date"]) change.date = attrs["w:date"];
+        // Kept in the order of the elements; one that holds no text (a paragraph mark or a row) is dropped later.
+        top().pending.push(change);
+        tracking.push(change);
+      } else if (name === "w:commentRangeStart" && attrs["w:id"] !== undefined) {
+        ranges.set(attrs["w:id"], "");
+        live.add(attrs["w:id"]);
+      } else if (name === "w:commentRangeEnd" && attrs["w:id"] !== undefined) live.delete(attrs["w:id"]);
+      else if (container(name)) stack.push({ name, text: "", lines: [], pending: [] });
     },
     text(value) {
-      if (inText && !skip) top().text += value;
+      if (!inText || skip) return;
+      // Word writes the text of a move away as w:t, a deletion as w:delText.
+      const change = tracking[tracking.length - 1];
+      if (inText === "w:t" && !removed()) {
+        add(value);
+        if (change?.kind === "inserted") change.text += value;
+      } else if (change?.kind === "deleted") change.text += value;
     },
     close(name) {
       if (skip) { skip--; return; }
-      if (name === "w:t") { inText = false; return; }
-      if (!(name === "w:p" || name === "w:tbl" || name === "w:tr" || name === "w:tc" || name === "w:txbxContent")) return;
+      if (name === "w:t" || name === "w:delText") { inText = ""; return; }
+      if (name === "w:ins" || name === "w:moveTo" || name === "w:del" || name === "w:moveFrom") { tracking.pop(); return; }
+      if (!container(name)) return;
       const frame = stack.pop()!;
       const parent = top();
-      if (name === "w:p") parent.lines.push(frame.text);
-      else if (name === "w:tc") parent.lines.push(frame.lines.join("\n")); // a row's lines are its cells
+      if (name === "w:p") {
+        parent.lines.push(frame.text);
+        for (const id of live) ranges.set(id, ranges.get(id)! + "\n");
+      } else if (name === "w:tc") parent.lines.push(frame.lines.join("\n")); // a row's lines are its cells
       else if (name === "w:tr") parent.lines.push(frame.lines.join(" | "));
       else if (name === "w:txbxContent") parent.text += frame.lines.join("\n"); // the parent is the paragraph that holds the box
       else parent.lines.push(...frame.lines);
+      // A change belongs to the line of the paragraph, or of the outermost table row, that holds it.
+      const line = name === "w:p" ? frame.text : name === "w:tr" ? parent.lines[parent.lines.length - 1] : null;
+      if (line !== null && !stack.some(f => f.name === "w:p" || f.name === "w:tr")) {
+        for (const change of frame.pending) if (change.text !== "") changes.push({ ...change, paragraph: line });
+      } else parent.pending.push(...frame.pending);
     },
   });
-  return stack[0].lines.join("\n");
+  // Changes outside any paragraph have no line.
+  for (const change of stack[0].pending) if (change.text !== "") changes.push(change);
+  return { text: stack[0].lines.join("\n"), changes, ranges, charts };
 }
 
-// The text of the body, then of each header and footer in order, as `parts`. Parts without text are
-// left out. The text is cut at 200,000 characters in all, and `truncated` says so.
-export function docxText(bytes: Uint8Array): { parts: { part: "body" | "header" | "footer"; text: string }[]; truncated?: true } {
+// The comments of word/comments.xml in file order: its paragraphs joined by \n.
+function commentList(xml: string): (Comment & { id: string })[] {
+  const out: (Comment & { id: string })[] = [];
+  let current: { id: string; author?: string; date?: string; lines: string[] } | null = null;
+  let line: string | null = null;
+  let inText = false;
+  let skip = 0;
+  parse(xml, {
+    open(name, attrs) {
+      if (skip || name === "mc:Fallback") { skip++; return; }
+      if (name === "w:comment") current = { id: attrs["w:id"] ?? "", author: attrs["w:author"], date: attrs["w:date"], lines: [] };
+      else if (!current) return;
+      else if (name === "w:p") line = "";
+      else if (name === "w:t") inText = true;
+      else if (line !== null && name === "w:tab") line += "\t";
+      else if (line !== null && (name === "w:cr" || (name === "w:br" && (!attrs["w:type"] || attrs["w:type"] === "textWrapping")))) line += "\n";
+    },
+    text(value) {
+      if (inText && !skip && line !== null) line += value;
+    },
+    close(name) {
+      if (skip) { skip--; return; }
+      if (name === "w:t") inText = false;
+      else if (name === "w:p" && current && line !== null) { current.lines.push(line); line = null; }
+      else if (name === "w:comment" && current) {
+        const text = current.lines.join("\n").normalize("NFC");
+        if (text.trim() !== "") {
+          out.push({ id: current.id, ...(current.author && { author: current.author.normalize("NFC") }), ...(current.date && { date: current.date }), text });
+        }
+        current = null;
+      }
+    },
+  });
+  return out;
+}
+
+// The text of the body, then of each header and footer in order, as `parts`. Parts without text,
+// charts or changes are left out. A part's `charts` are the cached series of the charts it shows, in
+// document order (see chartData; one that is missing or damaged is left out), and its `changes` are
+// its tracked changes (see partText). `comments` are the comments of the document with the body text
+// each is on, in document order. The text, charts, changes and comments are cut at 200,000 characters
+// in all, and `truncated` says so. They are kept in that order: the text of all parts first, then the
+// charts of each part in order, then the changes, then the comments. The first chart, change or comment
+// that does not fit and all after it are left out; a chart is never cut in the middle.
+export function docxText(bytes: Uint8Array): { parts: TextPart[]; comments?: Comment[]; truncated?: true } {
   const { parts } = openDocx(bytes);
   const found = [...parts.keys()].filter(path => PART.test(path)).map(path => {
     const kind = path.startsWith("word/header") ? "header" : path.startsWith("word/footer") ? "footer" : "body";
     return { path, part: kind as "body" | "header" | "footer", rank: ["body", "header", "footer"].indexOf(kind), number: Number(/\d+/.exec(path)?.[0] ?? 0) };
   }).sort((a, b) => a.rank - b.rank || a.number - b.number);
-  const result: { part: "body" | "header" | "footer"; text: string }[] = [];
+  const result: TextPart[] = [];
+  const extras: { path: string; charts: string[]; changes: Change[] }[] = [];
+  let ranges = new Map<string, string>();
   let left = MAX_TEXT;
   let truncated = false;
   for (const { path, part } of found) {
-    let text = partText(decode(parts.get(path)!));
-    if (text.trim() === "") continue;
+    const read = partText(decode(parts.get(path)!));
+    let text = read.text;
+    if (path === "word/document.xml") ranges = read.ranges;
+    if (text.trim() === "" && !read.changes.length && !read.charts.length) continue;
     if (text.length > left) {
       truncated = true;
       // Do not end on half of a surrogate pair.
@@ -403,8 +506,55 @@ export function docxText(bytes: Uint8Array): { parts: { part: "body" | "header" 
       text = text.slice(0, left);
     }
     left -= text.length;
-    if (text !== "") result.push({ part, text });
+    if (text !== "" || (!truncated && (read.changes.length || read.charts.length))) {
+      result.push({ part, text });
+      extras.push({ path, charts: read.charts, changes: read.changes });
+    }
     if (truncated) break;
   }
-  return truncated ? { parts: result, truncated: true } : { parts: result };
+
+  // Charts, then changes and comments (the latter in composed form), while they fit in what is left.
+  const fits = (size: number) => {
+    if (size > left) { truncated = true; return false; }
+    left -= size;
+    return true;
+  };
+  result.forEach((item, i) => {
+    if (truncated || !extras[i].charts.length) return;
+    const kept: Chart[] = [];
+    for (const chart of chartsOf(parts, extras[i].path, extras[i].charts)) {
+      if (!fits(chartSize(chart))) break;
+      kept.push(chart);
+    }
+    if (kept.length) item.charts = kept;
+  });
+  result.forEach((item, i) => {
+    const kept: Change[] = [];
+    for (const change of extras[i].changes) {
+      if (truncated) break;
+      const { kind, text, author, date, paragraph } = change;
+      if (!fits(text.length + paragraph.length)) break;
+      kept.push({ kind, text: text.normalize("NFC"), ...(author && { author: author.normalize("NFC") }), ...(date && { date }), paragraph });
+    }
+    if (kept.length) item.changes = kept;
+  });
+  const comments: Comment[] = [];
+  const names = parts.get("word/comments.xml");
+  if (names && !truncated) {
+    const order = [...ranges.keys()];
+    const all = commentList(decode(names)).map((c, n) => ({ c, n, at: order.indexOf(c.id) }));
+    // Commented text first, in the order it appears; the rest after it, in file order.
+    all.sort((x, y) => (x.at < 0 ? 1 : 0) - (y.at < 0 ? 1 : 0) || x.at - y.at || x.n - y.n);
+    for (const { c: { id, ...comment } } of all) {
+      let on = (ranges.get(id) ?? "").trim().normalize("NFC");
+      if (on.length > COMMENT_ON) {
+        const end = /[\ud800-\udbff]/.test(on[COMMENT_ON - 1]) ? COMMENT_ON - 1 : COMMENT_ON;
+        on = `${on.slice(0, end)}…`;
+      }
+      if (!fits(comment.text.length + on.length)) break;
+      comments.push({ ...comment, ...(on !== "" && { on }) });
+    }
+  }
+  const kept = result.filter(item => item.text !== "" || item.charts || item.changes);
+  return { parts: kept, ...(comments.length && { comments }), ...(truncated && { truncated: true as const }) };
 }

@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import { decode, encode, escape, parse } from '../dev.openagentd/_xml.ts'
 import { docxFields, docxText, fillDocx } from '../dev.openagentd/_docx.ts'
 import { pack, unpack } from '../dev.openagentd/_archive.ts'
+import { chart, docxCharts, ser, wordChart } from './files.mjs'
 
 test('Office reads UTF-8 exactly and refuses malformed text', () => {
   const text = 'Đơn hàng 🎁 Âu Cơ\n' + '😀'.repeat(4097)
@@ -97,6 +98,13 @@ test('refuses tracked changes on a placeholder, altChunk, long, multi-line and u
   assert.throws(() => fillDocx(template(para('{{sku}}')), { sku: 'A', extra: 'B' }), /extra/)
   const ok = unpack(fillDocx(template(para('{{sku}}')), { sku: 'x'.repeat(2000) }))
   assert.match(decode(ok.get('word/document.xml')), /x{2000}/)
+})
+
+test('refuses a placeholder inside a moved text like one inside an insertion or deletion', () => {
+  for (const tag of ['moveFrom', 'moveTo']) {
+    const body = `<w:p><w:${tag} w:id="1"><w:r><w:t>{{a}}</w:t></w:r></w:${tag}></w:p>`
+    assert.throws(() => fillDocx(template(body), { a: 'x' }), /tracked/, tag)
+  }
 })
 
 test('refuses a placeholder in a part it does not fill, even split across runs', () => {
@@ -336,7 +344,11 @@ test('docxText gives one line per paragraph, with line breaks, tabs and a placeh
     '<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Bold &amp; plain</w:t></w:r><w:r><w:br w:type="page"/></w:r></w:p>' +
     '<w:p><w:del><w:r><w:delText>removed</w:delText></w:r></w:del><w:ins><w:r><w:t>added</w:t></w:r></w:ins></w:p>'
   assert.deepEqual(docxText(template(body)), {
-    parts: [{ part: 'body', text: 'Dear {{customer}},\nfirst\nsecond\ttabbed\nBold & plain\nadded' }]
+    parts: [{
+      part: 'body',
+      text: 'Dear {{customer}},\nfirst\nsecond\ttabbed\nBold & plain\nadded',
+      changes: [{ kind: 'deleted', text: 'removed', paragraph: 'added' }, { kind: 'inserted', text: 'added', paragraph: 'added' }],
+    }]
   })
 })
 
@@ -378,6 +390,152 @@ test('docxText refuses a file that is not a Word document', () => {
   assert.throws(() => docxText(encode('Not a Word file')), /ZIP|Office|DOCX/i)
   const other = pack(new Map([['[Content_Types].xml', encode(types)], ['xl/workbook.xml', encode('<workbook/>')]]))
   assert.throws(() => docxText(other), /Word \(\.docx\)/)
+})
+
+// Review data: tracked changes and comments.
+const tracked = (tag, attrs, inner) => `<w:${tag} w:id="1"${attrs ? ' ' + attrs : ''}>${inner}</w:${tag}>`
+const gone = s => `<w:r><w:delText>${s}</w:delText></w:r>`
+const who = 'w:author="Mekong Legal" w:date="2026-12-01T09:00:00Z"'
+const comments = (...items) => `<w:comments xmlns:w="${ns}">${items.map(([id, author, ...ps]) =>
+  `<w:comment w:id="${id}"${author ? ` w:author="${author}" w:date="2026-12-02T10:00:00Z"` : ''}>${ps.map(para).join('')}</w:comment>`).join('')}</w:comments>`
+const mark = (id, inner) => `<w:commentRangeStart w:id="${id}"/>${inner}<w:commentRangeEnd w:id="${id}"/><w:r><w:commentReference w:id="${id}"/></w:r>`
+
+test('docxText reports a deleted and an inserted text as changes, and the text stays the accepted view', () => {
+  const body = para('Intro') +
+    `<w:p>${text('Buyer pays within ')}${tracked('del', who, gone('30'))}${tracked('ins', who, text('60'))}${text(' days.')}</w:p>`
+  assert.deepEqual(docxText(template(body)), {
+    parts: [{
+      part: 'body',
+      text: 'Intro\nBuyer pays within 60 days.',
+      changes: [
+        { kind: 'deleted', text: '30', author: 'Mekong Legal', date: '2026-12-01T09:00:00Z', paragraph: 'Buyer pays within 60 days.' },
+        { kind: 'inserted', text: '60', author: 'Mekong Legal', date: '2026-12-01T09:00:00Z', paragraph: 'Buyer pays within 60 days.' },
+      ],
+    }],
+  })
+})
+
+test('the runs of one w:ins or w:del are one change; author and date are left out when absent; no changes means no key', () => {
+  const body = `<w:p>${tracked('ins', '', text('a') + text('b') + '<w:r><w:tab/><w:t>c</w:t></w:r>')}${tracked('del', 'w:author="Lan"', gone('x') + gone('y'))}</w:p>`
+  assert.deepEqual(docxText(template(body)).parts[0].changes, [
+    { kind: 'inserted', text: 'ab\tc', paragraph: 'ab\tc' },
+    { kind: 'deleted', text: 'xy', author: 'Lan', paragraph: 'ab\tc' },
+  ])
+  assert.equal('changes' in docxText(template(para('plain'))).parts[0], false)
+})
+
+test('moves count as a deletion and an insertion; formatting changes and paragraph-mark revisions are not changes', () => {
+  const body = `<w:p>${tracked('moveFrom', who, gone('old place'))}${tracked('moveTo', who, text('new place'))}` +
+    `<w:r><w:rPr><w:b/><w:rPrChange w:id="2" w:author="X"><w:rPr/></w:rPrChange></w:rPr><w:t> bold</w:t></w:r></w:p>` +
+    `<w:p><w:pPr><w:rPr><w:ins w:id="3" w:author="X"/></w:rPr><w:pPrChange w:id="4" w:author="X"><w:pPr/></w:pPrChange></w:pPr>${text('plain')}</w:p>`
+  const { parts } = docxText(template(body))
+  assert.equal(parts[0].text, 'new place bold\nplain')
+  assert.deepEqual(parts[0].changes.map(c => [c.kind, c.text, c.paragraph]), [
+    ['deleted', 'old place', 'new place bold'],
+    ['inserted', 'new place', 'new place bold'],
+  ])
+})
+
+test('moved-away text written with w:t is left out of the text and reported as deleted', () => {
+  const body = `<w:p>${text('Keep ')}${tracked('moveFrom', who, text('Clause 4. '))}${text('end')}</w:p>` +
+    `<w:p>${tracked('moveTo', who, text('Clause 4. '))}${text('next')}</w:p>`
+  const { parts } = docxText(template(body))
+  assert.equal(parts[0].text, 'Keep end\nClause 4. next')
+  assert.deepEqual(parts[0].changes.map(c => [c.kind, c.text, c.paragraph]), [
+    ['deleted', 'Clause 4. ', 'Keep end'],
+    ['inserted', 'Clause 4. ', 'Clause 4. next'],
+  ])
+})
+
+test('a tab or line break inside deleted text adds nothing to the text and belongs to the change', () => {
+  const run = '<w:r><w:t>a</w:t><w:tab/><w:t>b</w:t><w:br/><w:t>c</w:t></w:r>'
+  const body = `<w:p>${text('x')}${tracked('del', who, '<w:r><w:delText>a</w:delText><w:tab/><w:delText>b</w:delText><w:br/></w:r>')}${tracked('moveFrom', who, run)}${text('y')}</w:p>`
+  const { parts } = docxText(template(body))
+  assert.equal(parts[0].text, 'xy')
+  assert.deepEqual(parts[0].changes.map(c => c.text), ['a\tb\n', 'a\tb\nc'])
+})
+
+test('a deletion inside an insertion belongs to the deletion; a deleted whole paragraph is a change with an empty line', () => {
+  const body = `<w:p>${text('A ')}${tracked('ins', 'w:author="Lan"', text('kept ') + tracked('del', 'w:author="Minh"', gone('dropped')))}</w:p>` +
+    `<w:p><w:pPr><w:rPr><w:del w:id="9" w:author="Minh"/></w:rPr></w:pPr>${tracked('del', 'w:author="Minh"', gone('whole paragraph'))}</w:p>` + para('End')
+  const { parts } = docxText(template(body))
+  assert.equal(parts[0].text, 'A kept \n\nEnd')
+  assert.deepEqual(parts[0].changes, [
+    { kind: 'inserted', text: 'kept ', author: 'Lan', paragraph: 'A kept ' },
+    { kind: 'deleted', text: 'dropped', author: 'Minh', paragraph: 'A kept ' },
+    { kind: 'deleted', text: 'whole paragraph', author: 'Minh', paragraph: '' },
+  ])
+})
+
+test('a change in a table cell gives its row line as the paragraph', () => {
+  const cellOf = inner => `<w:tc><w:p>${inner}</w:p></w:tc>`
+  const body = `<w:tbl><w:tr>${cellOf(text('Fee'))}${cellOf(tracked('del', 'w:author="L"', gone('5%')) + tracked('ins', 'w:author="L"', text('8%')))}</w:tr></w:tbl>`
+  const { parts } = docxText(template(body))
+  assert.equal(parts[0].text, 'Fee | 8%')
+  assert.deepEqual(parts[0].changes.map(c => [c.kind, c.text, c.paragraph]), [['deleted', '5%', 'Fee | 8%'], ['inserted', '8%', 'Fee | 8%']])
+})
+
+test('headers and footers report their own changes; a part whose text is all deleted is kept', () => {
+  const part = (tag, inner) => `<w:${tag} xmlns:w="${ns}"><w:p>${inner}</w:p></w:${tag}>`
+  const result = docxText(template(para('Body'), {
+    'word/header1.xml': part('hdr', tracked('del', 'w:author="L"', gone('Draft'))),
+    'word/footer1.xml': part('ftr', text('Page') + tracked('ins', 'w:author="L"', text(' 1'))),
+  }))
+  assert.deepEqual(result.parts, [
+    { part: 'body', text: 'Body' },
+    { part: 'header', text: '', changes: [{ kind: 'deleted', text: 'Draft', author: 'L', paragraph: '' }] },
+    { part: 'footer', text: 'Page 1', changes: [{ kind: 'inserted', text: ' 1', author: 'L', paragraph: 'Page 1' }] },
+  ])
+})
+
+test('changes text is in composed form (NFC) and counts toward the 200,000 character limit', () => {
+  const nfd = 'Việt'.normalize('NFD')
+  const r = docxText(template(`<w:p>${tracked('ins', 'w:author="Lan"', text(nfd))}</w:p>`))
+  assert.equal(r.parts[0].changes[0].text, 'Việt'.normalize('NFC'))
+  const long = 'x'.repeat(60000)
+  const body = para(long) + `<w:p>${tracked('ins', '', text('a'.repeat(50000)))}</w:p>` + `<w:p>${tracked('ins', '', text('b'.repeat(50000)))}</w:p>`
+  const cut = docxText(template(body))
+  assert.equal(cut.truncated, true)
+  const kept = cut.parts[0].changes ?? []
+  assert.ok(kept.length < 2)
+  let total = cut.parts.reduce((n, p) => n + p.text.length + (p.changes ?? []).reduce((m, c) => m + c.text.length + c.paragraph.length, 0), 0)
+  assert.ok(total <= 200000)
+})
+
+test('docxText returns comments with the text they are anchored on, in document order, replies included', () => {
+  const body = `<w:p>${text('Pays within ')}${mark(2, text('30 days'))}${text(' of invoice. ')}</w:p>` +
+    `<w:p>${mark(1, text('Governing law')) }</w:p>`
+  const result = docxText(template(body, {
+    'word/comments.xml': comments([1, 'Lan', 'Which law?', 'Please check.'], [2, 'Mekong Legal', 'Too long.'], [3, '', 'Orphan']),
+  }))
+  assert.deepEqual(result.comments, [
+    { author: 'Mekong Legal', date: '2026-12-02T10:00:00Z', text: 'Too long.', on: '30 days' },
+    { author: 'Lan', date: '2026-12-02T10:00:00Z', text: 'Which law?\nPlease check.', on: 'Governing law' },
+    { text: 'Orphan' },
+  ])
+  assert.equal(result.parts[0].text, 'Pays within 30 days of invoice. \nGoverning law')
+})
+
+test('a comment range over several paragraphs and a table, over deleted text, and a long range', () => {
+  const body = `<w:p><w:commentRangeStart w:id="1"/>${text('one')}</w:p><w:p>${text('two')}${tracked('del', '', gone('gone'))}<w:commentRangeEnd w:id="1"/></w:p>` +
+    `<w:p>${mark(2, text('é'.repeat(900)))}</w:p>`
+  const { comments: list } = docxText(template(body, { 'word/comments.xml': comments([1, 'A', 'x'], [2, 'B', 'y']) }))
+  assert.equal(list[0].on, 'one\ntwo')
+  assert.ok(list[1].on.length <= 501 && list[1].on.endsWith('…'))
+})
+
+test('no comments key without comments; empty comments are left out; comments count toward the limit', () => {
+  assert.equal('comments' in docxText(template(para('a'), { 'word/comments.xml': comments() })), false)
+  assert.equal('comments' in docxText(template(para('a'))), false)
+  const body = para('x'.repeat(199990)) 
+  const r = docxText(template(body, { 'word/comments.xml': comments([1, 'A', 'c'.repeat(100)]) }))
+  assert.equal(r.truncated, true)
+  assert.equal(r.comments, undefined)
+})
+
+test('a comment with the text NFC-normalised and the author kept', () => {
+  const { comments: list } = docxText(template(para('a'), { 'word/comments.xml': comments([1, 'Lan', 'Việt'.normalize('NFD')]) }))
+  assert.equal(list[0].text, 'Việt'.normalize('NFC'))
 })
 
 // Placeholders as people type them: spaces inside the braces, capitals, spaces and hyphens in names.
@@ -475,4 +633,73 @@ test('two field keys that are the same name once accents are combined are refuse
   const nfc = 'tên', nfd = nfc.normalize('NFD')
   assert.throws(() => fillDocx(template(para(`{{${nfc}}}`)), { [nfc]: 'a', [nfd]: 'b' }), error => error.message.includes(`"${nfc}"`) && /same name/.test(error.message))
   assert.throws(() => fillDocx(template(para('{{customer}}') + table(row('{{tên}}'))), { customer: 'Lan' }, { items: [{ [nfc]: 'a', [nfd]: 'b' }] }), /same name/)
+})
+
+// Charts.
+const months = ['Jan', 'Feb', 'Mar']
+const bar = (title, name = 'Revenue', vals = [310, 295.5, 342]) => chart(title, ['c:barChart', ser(name, months, vals)])
+
+test('docxText returns the cached series of a chart on the part that holds it, in the shape of read_pptx', () => {
+  const file = docxCharts(para('Results') + wordChart(1) + para('After'), [bar('Sales', '2025'), bar('Other')],
+    { header1: { body: para('Head') + wordChart(1), charts: [bar('Header chart')] } })
+  assert.deepEqual(docxText(file), { parts: [
+    { part: 'body', text: 'Results\n\nAfter', charts: [{ title: 'Sales', series: [{ name: '2025', categories: months, values: [310, 295.5, 342] }] }] },
+    { part: 'header', text: 'Head\n', charts: [{ title: 'Header chart', series: [{ name: 'Revenue', categories: months, values: [310, 295.5, 342] }] }] },
+  ] })
+  // No `charts` on a part without any.
+  assert.equal(docxText(docxCharts(para('Plain'))).parts[0].charts, undefined)
+})
+
+test('docxText lists charts in document order, not in relationship order, and keeps a part that has only a chart', () => {
+  const c = ['A', 'B', 'C'].map(t => chart(t, ['c:pieChart', ser(t.toLowerCase(), ['x'], [1])]))
+  const file = docxCharts(wordChart(3) + para('Mid') + `<w:tbl><w:tr><w:tc>${wordChart(1)}</w:tc><w:tc>${wordChart(2)}</w:tc></w:tr></w:tbl>`, c,
+    { footer1: { body: wordChart(1), charts: [bar('Footer only')] } })
+  const { parts } = docxText(file)
+  assert.deepEqual(parts[0].charts.map(x => x.title), ['C', 'A', 'B'])
+  assert.deepEqual(parts[1], { part: 'footer', text: '', charts: [{ title: 'Footer only', series: [{ name: 'Revenue', categories: months, values: [310, 295.5, 342] }] }] })
+})
+
+test('docxText reads a chart in the fallback-free copy only and not one in a deleted run', () => {
+  const choice = `<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="x">${wordChart(1)}</mc:Choice><mc:Fallback>${wordChart(2)}</mc:Fallback></mc:AlternateContent>`
+  const removed = `<w:del w:id="1" w:author="L"><w:r><w:drawing><c:chart xmlns:c="c" r:id="rIdC3"/></w:drawing></w:r></w:del>`
+  const file = docxCharts(choice + `<w:p>${removed}</w:p>`, [bar('Real'), bar('Copy'), bar('Deleted')])
+  assert.deepEqual(docxText(file).parts.map(p => p.charts.map(x => x.title)), [['Real']])
+})
+
+test('docxText skips a damaged or missing chart part and a relationship of another type, and still reads the text', () => {
+  const good = bar('Good')
+  const file = docxCharts(para('T') + wordChart(1) + wordChart(2) + wordChart(3) + wordChart(4) + wordChart(5), [chart('Cut', ['c:barChart']).slice(0, 80), good, '<c:chartSpace>', good, bar('Image')])
+  const parts = unpack(file)
+  parts.delete('word/charts/chart4.xml')
+  const rels = decode(parts.get('word/_rels/document.xml.rels')).replace('Id="rIdC5" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart"', 'Id="rIdC5" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"')
+  parts.set('word/_rels/document.xml.rels', encode(rels))
+  const [body] = docxText(pack(parts)).parts
+  assert.equal(body.text.trim(), 'T')
+  assert.deepEqual(body.charts.map(x => x.title), ['Good'])
+})
+
+test('docxText counts charts toward the 200,000 character limit, after the text and before changes and comments', () => {
+  const cats = Array.from({ length: 500 }, (_, i) => `category-${i}`)
+  const big = chart('Big', ['c:barChart', ...Array.from({ length: 4 }, (_, i) => ser(`s${i}`, cats, cats.map((_, k) => k * 1000.25)))])
+  const size = x => (x.title?.length ?? 0) + x.series.reduce((m, s) => m + (s.name?.length ?? 0) + s.categories.join('').length + s.values.join('').length, 0)
+  const one = docxText(docxCharts(para('x') + wordChart(1), [big]))
+  assert.equal(one.truncated, undefined)
+  const n = size(one.parts[0].charts[0])
+  // A chart that fits, then a change that does not: the chart is kept first.
+  const room = 200000 - 3 - n // the text is 'x' and the empty lines of the chart's and the deletion's paragraphs
+  const edit = `<w:p>${tracked('del', '', gone('c'.repeat(room + 1)))}</w:p>`
+  const full = docxText(docxCharts(para('x') + wordChart(1) + edit, [big]))
+  assert.equal(docxText(docxCharts(para('x') + wordChart(1) + edit.replace('c'.repeat(room + 1), 'c'.repeat(room)), [big])).parts[0].changes.length, 1)
+  assert.equal(full.truncated, true)
+  assert.equal(full.parts[0].charts.length, 1)
+  assert.equal(full.parts[0].changes, undefined)
+  // Many charts: the first that does not fit and the ones after it are dropped.
+  const count = Math.ceil(200000 / n) + 2
+  const many = docxText(docxCharts(Array.from({ length: count }, () => wordChart(1)).join(''), [big]))
+  assert.equal(many.truncated, true)
+  assert.equal(many.parts[0].charts.length, Math.floor((200000 - (count - 1)) / n)) // the text is count - 1 line breaks
+  // Text cut short leaves no room for charts.
+  const cut = docxText(docxCharts(para('é'.repeat(200001)) + wordChart(1), [big]))
+  assert.equal(cut.truncated, true)
+  assert.equal(cut.parts[0].charts, undefined)
 })

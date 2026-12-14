@@ -1,8 +1,9 @@
 import { check, pack, unpack } from "./_archive.ts";
 import { MAX_TEXT, PLACEHOLDER, apply, checkFields, composeNames, invalidName, paragraphEdits, placeholderName, strayBraces, type Edit, type Fields, type Match, type Run } from "./_docx.ts";
+import { chartSize, chartsOf, relationships, type Chart } from "./_chart.ts";
 import { decode, encode, parse } from "./_xml.ts";
 
-type Slide = { slide: number; hidden?: true; title?: string; text: string; notes?: string };
+type Slide = { slide: number; hidden?: true; title?: string; text: string; notes?: string; charts?: Chart[] };
 
 // A shape's or table's lines of text. `ph` is the placeholder type of a shape ("obj" when it has none
 // written), and is not set for a table or a shape that is no placeholder.
@@ -13,11 +14,12 @@ type Frame = { name: string; text: string; lines: string[]; ph?: string; merged?
 const FRAMES = new Set(["p:sp", "a:p", "a:tbl", "a:tr", "a:tc"]);
 
 // The text shapes and tables of a slide or notes slide in shape tree order (group shapes included),
-// and whether the slide is hidden. A line break (a:br) is \n and text is in composed form (NFC).
+// and whether the slide is hidden, with the relationship ids of its charts in the same order. A line break (a:br) is \n and text is in composed form (NFC).
 // Paragraphs with no text, the fallback copy of a newer element and text in a layout are left out.
-function slideItems(xml: string): { hidden: boolean; items: Item[] } {
+function slideItems(xml: string): { hidden: boolean; items: Item[]; charts: string[] } {
   const stack: Frame[] = [{ name: "", text: "", lines: [] }];
   const items: Item[] = [];
+  const charts: string[] = [];
   let hidden = false;
   let inText = false;
   let skip = 0;
@@ -28,6 +30,7 @@ function slideItems(xml: string): { hidden: boolean; items: Item[] } {
       if (name === "p:sld") hidden = attrs.show === "0" || attrs.show === "false";
       else if (name === "p:ph") { if (top().name === "p:sp") top().ph = attrs.type ?? "obj"; }
       else if (name === "a:t") inText = true;
+      else if (name === "c:chart") { if (attrs["r:id"]) charts.push(attrs["r:id"]); }
       else if (name === "a:br") { if (top().name === "a:p") top().text += "\n"; }
       else if (FRAMES.has(name)) stack.push({ name, text: "", lines: [], merged: name === "a:tc" && attrs.hMerge === "1" });
     },
@@ -52,34 +55,7 @@ function slideItems(xml: string): { hidden: boolean; items: Item[] } {
       } else if (frame.lines.length) items.push({ ph: frame.ph, lines: frame.lines });
     },
   });
-  return { hidden, items };
-}
-
-type Relationship = { id: string; type: string; target: string };
-
-// The part that `target` names, written relative to the part `from` as in a .rels file.
-function resolve(from: string, target: string): string {
-  const path = target.startsWith("/") ? [] : from.split("/").slice(0, -1);
-  for (const segment of target.split("/")) {
-    if (segment === "..") path.pop();
-    else if (segment !== "." && segment !== "") path.push(segment);
-  }
-  return path.join("/");
-}
-
-// The internal relationships of a part, or none when it has no .rels part.
-function relationships(parts: Map<string, Uint8Array>, part: string): Relationship[] {
-  const slash = part.lastIndexOf("/");
-  const rels = parts.get(`${part.slice(0, slash + 1)}_rels/${part.slice(slash + 1)}.rels`);
-  const found: Relationship[] = [];
-  if (rels) {
-    parse(decode(rels), {
-      open(name, attrs) {
-        if (name === "Relationship" && attrs.TargetMode !== "External") found.push({ id: attrs.Id, type: attrs.Type ?? "", target: resolve(part, attrs.Target ?? "") });
-      },
-    });
-  }
-  return found;
+  return { hidden, items, charts };
 }
 
 // The lines of the body placeholders of a notes slide. Its slide image, slide number, date and header
@@ -122,7 +98,9 @@ function* slideParts(parts: Map<string, Uint8Array>): Generator<{ path: string; 
 
 // The text of each slide in presentation order, from the list in ppt/presentation.xml: its title (the
 // title or ctrTitle placeholder), its other text, and the body of its notes. Slide-number and date
-// placeholders are left out. The text is cut at 200,000 characters in all, and `truncated` says so.
+// placeholders are left out. The cached series of its charts come with it. The text, and the text and
+// numbers of the charts, are cut at 200,000 characters in all: a chart that does not fit is left out,
+// and `truncated` says so.
 export function pptxText(bytes: Uint8Array): { slides: Slide[]; truncated?: true } {
   const parts = openPptx(bytes);
   const slides: Slide[] = [];
@@ -136,7 +114,7 @@ export function pptxText(bytes: Uint8Array): { slides: Slide[]; truncated?: true
   };
   let i = 0;
   for (const { path, notes: notesPath } of slideParts(parts)) {
-    const { hidden, items } = slideItems(decode(parts.get(path)!));
+    const { hidden, items, charts: chartIds } = slideItems(decode(parts.get(path)!));
     const lines: string[] = [];
     let title: string | undefined;
     for (const { ph, lines: shape } of items) {
@@ -149,12 +127,22 @@ export function pptxText(bytes: Uint8Array): { slides: Slide[]; truncated?: true
     const cutTitle = title === undefined ? "" : take(title);
     const text = take(lines.join("\n"));
     const cutNotes = take(notes);
+    const charts: Chart[] = [];
+    if (!truncated) {
+      for (const chart of chartsOf(parts, path, chartIds)) {
+        const size = chartSize(chart);
+        if (size > left) { truncated = true; break; }
+        left -= size;
+        charts.push(chart);
+      }
+    }
     slides.push({
       slide: ++i,
       ...(hidden && { hidden: true as const }),
       ...(cutTitle !== "" && { title: cutTitle }),
       text,
       ...(cutNotes !== "" && { notes: cutNotes }),
+      ...(charts.length && { charts }),
     });
     // The slide whose text was cut is the last one.
     if (truncated) break;
