@@ -1,0 +1,13 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "office",
+  "version": "0.1.0",
+  "description": "Read local spreadsheets, create Excel workbooks and fill Word templates, including sales quotations. Originals stay in place.",
+  "license": "MIT",
+  "extensions": {
+    "dev.openagentd": {
+      "api": 2,
+      "permissions": { "workspace": "write" }
+    }
+  }
+}

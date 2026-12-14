@@ -1,0 +1,8 @@
+{
+  "name": "openagentd-office",
+  "private": true,
+  "type": "module",
+  "packageManager": "bun@1.4.0",
+  "scripts": { "bundle": "bun scripts/bundle.mjs" },
+  "devDependencies": { "fflate": "0.8.4", "saxes": "6.0.0" }
+}
