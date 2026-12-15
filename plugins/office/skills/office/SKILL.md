@@ -163,6 +163,15 @@ say which file holds the result, and leave the original unchanged.
   `{{total}}`, `{{Total}}` does not. In the reply template, every line with one of those
   item placeholders is repeated for each item; it also needs `{{customer}}` and
   `{{total}}` on other lines.
+  Prices are plain numbers, whole or with up to 2 decimals, in any currency;
+  amounts are exact, with 2 decimals when any quoted price has cents. Pass
+  `currency` (such as `USD`) only when the user names one; it fills
+  `{{currency}}`. Pass `number_format` `"1.234,56"` for the Vietnamese or
+  European style (default `"1,234.56"`). Pass `tax_rate` (a percentage, such as
+  `10`) only when the user gives the rate: it fills `{{tax}}` and
+  `{{total_with_tax}}`, and `{{total}}` stays before tax. Never choose a
+  currency or a tax rate yourself; a template that uses a field whose option
+  you did not pass is refused.
   When the price list has more than one visible worksheet (see `sheets` from
   `read_rows`; ignore hidden and chart sheets), pass the one to use as `sheet`.
   If exactly one visible worksheet is clearly the approved or current price

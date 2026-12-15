@@ -204,6 +204,47 @@ test("quotation counts {{ total }} typed with spaces as total, but not {{Total}}
   assert.ok(!capital.data.has("o.docx") && !capital.data.has("r.txt"));
 });
 
+test("quotation takes currency, number_format and tax_rate, and its text does not say VND", () => {
+  const quotation = makeTools(() => assert.fail()).find(t => t.name === "quotation");
+  const { properties } = quotation.input;
+  assert.deepEqual([properties.currency.type, properties.currency.minLength, properties.currency.maxLength], ["string", 1, 10]);
+  assert.deepEqual([properties.number_format.type, properties.number_format.enum], ["string", ["1,234.56", "1.234,56"]]);
+  assert.deepEqual([properties.tax_rate.type, properties.tax_rate.minimum, properties.tax_rate.maximum], ["number", 0, 100]);
+  assert.ok(!quotation.input.required.some(name => ["currency", "number_format", "tax_rate"].includes(name)));
+  assert.match(properties.price_column.description, /Default: price_vnd/);
+  // Only the currency example may name one.
+  for (const [name, { description = "" }] of [["description", quotation], ...Object.entries(properties)]) {
+    if (name !== "currency") assert.ok(!/VND/.test(description.replace("price_vnd", "")), name);
+  }
+  assert.match(quotation.description, /tax_rate/);
+});
+
+test("quotation in USD with cents, a European number format and tax fills the Word template and the reply", () => {
+  const rows = [["sku", "product", "price_vnd"], ["A-1", "Lamp", 12.5], ["B-2", "Fan", 1234.56]];
+  const body = "{{customer}}: {{total}} {{currency}}, tax {{tax}}, with tax {{total_with_tax}}";
+  const { call, data } = workspace({ "prices.xlsx": workbook([{ name: "Prices", rows }]), "letter.txt": "{{customer}} {{total}} {{currency}} {{tax}} {{total_with_tax}}", "t.docx": docx(body) });
+  const args = { ...quotationArgs, items: [{ sku: "A-1", quantity: 3 }, { sku: "B-2", quantity: 1 }], currency: "USD", number_format: "1.234,56", tax_rate: 10 };
+  assert.deepEqual(JSON.parse(call("quotation", args)), { output: "o.docx", reply: "r.txt" });
+  assert.equal(Buffer.from(data.get("r.txt")).toString(), "Sample Trading Ltd 1.272,06 USD 127,21 1.399,27");
+  assert.match(decode(unpack(data.get("o.docx")).get("word/document.xml")), /Sample Trading Ltd: 1\.272,06 USD, tax 127,21, with tax 1\.399,27/);
+  // Unchanged without the options.
+  const plain = workspace({ "prices.xlsx": workbook([{ name: "Prices", rows: prices }]), "letter.txt": "{{customer}} {{total}}", "t.docx": docx("{{customer}} {{total}}") });
+  plain.call("quotation", quotationArgs);
+  assert.equal(Buffer.from(plain.data.get("r.txt")).toString(), "Sample Trading Ltd 12,000");
+});
+
+test("a Word template that uses {{tax}}, {{total_with_tax}} or {{currency}} without asking for it is refused, and nothing is written", () => {
+  const files = { "prices.xlsx": workbook([{ name: "Prices", rows: prices }]), "letter.txt": "{{customer}} {{total}}" };
+  for (const [name, option] of [["tax", "tax_rate"], ["total_with_tax", "tax_rate"], ["currency", "currency"]]) {
+    const { call, data } = workspace({ ...files, "t.docx": docx(`{{customer}} {{total}} {{${name}}}`) });
+    assert.throws(() => call("quotation", quotationArgs), { message: `The template uses {{${name}}}, but no ${option} was given. Give ${option} or remove {{${name}}}.` });
+    assert.ok(!data.has("o.docx") && !data.has("r.txt"));
+  }
+  // The same placeholder in the item row.
+  const row = docxBody('<w:p><w:r><w:t>{{customer}} {{total}}</w:t></w:r></w:p><w:tbl><w:tr><w:tc><w:p><w:r><w:t>{{sku}} {{tax}}</w:t></w:r></w:p></w:tc></w:tr></w:tbl>');
+  assert.throws(() => workspace({ ...files, "t.docx": row }).call("quotation", quotationArgs), /\{\{tax\}\}, but no tax_rate/);
+});
+
 test("docx_fields lists names as people type them, and refuses a bad one with its text", () => {
   const { call } = workspace({
     "typed.docx": docx("{{ Date }} {{contact name}} {{Order_ID}} {{ship_date}}"),

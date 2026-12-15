@@ -2,7 +2,7 @@ import type { ToolDef, WorkspaceFiles } from "openagentd";
 import { docxFields, docxText, fillDocx } from "./_docx.ts";
 import { fillPptx, pptxText } from "./_pptx.ts";
 import { writeDocx } from "./_docx_write.ts";
-import { ITEM_FIELDS, quote } from "./_quote.ts";
+import { ITEM_FIELDS, checkOptional, quote } from "./_quote.ts";
 import { finish, finishLater } from "./_job.ts";
 import { ENCODINGS, type Encoding } from "./_codepage.ts";
 import { readRowsSteps, writeXlsxSteps, type SheetName } from "./_sheet.ts";
@@ -237,7 +237,7 @@ export function makeTools(decodeBase64: (s: string) => Uint8Array, newPause: () 
     },
   }, {
     name: "quotation",
-    description: "Create a local before-tax VND quotation and a draft reply for one or several exact SKUs. Prices come only from the price list. Read the customer's email yourself and pass the customer and the items. The Word template's table row with item placeholders is repeated once per item, and every reply line with an item placeholder likewise. The reply is written from reply_template. Does not send email or update remote files. Writes new files only; never replace an existing file by other means.",
+    description: "Create a local before-tax quotation, in any currency, and a draft reply for one or several exact SKUs. Prices come only from the price list: whole numbers or with up to 2 decimals; a formula, a missing or a duplicate price is refused. Amounts and the total are computed exactly in hundredths: two decimals when any quoted price has cents, none otherwise. Read the customer's email yourself and pass the customer and the items. The Word template's table row with item placeholders is repeated once per item, and every reply line with an item placeholder likewise. The reply is written from reply_template. Optional `currency` gives {{currency}}, `number_format` sets the separators, and `tax_rate` (a percentage) gives {{tax}} and {{total_with_tax}}; {{total}} stays before tax. Does not send email or update remote files. Writes new files only; never replace an existing file by other means.",
     input: input({
       customer: { type: "string", minLength: 1, maxLength: 120, description: "Customer name on one line, 1 to 120 characters." },
       items: {
@@ -254,13 +254,16 @@ export function makeTools(decodeBase64: (s: string) => Uint8Array, newPause: () 
       prices: text("Workspace path to the .xlsx or .csv price list. Its first row holds the headings."),
       sku_column: text("Heading of the SKU column in the price list, exactly as written. Default: sku."),
       product_column: text("Heading of the product name column, exactly as written. Default: product."),
-      price_column: text("Heading of the before-tax whole VND unit price column, exactly as written. Default: price_vnd."),
+      price_column: text("Heading of the before-tax unit price column, exactly as written. Default: price_vnd. Prices are whole numbers or have up to 2 decimals."),
+      currency: { type: "string", minLength: 1, maxLength: 10, description: "Optional currency, such as VND, USD or €, 1 to 10 characters on one line. Available as {{currency}} in both templates, which need not use it." },
+      number_format: { type: "string", enum: ["1,234.56", "1.234,56"], description: "Optional. How amounts are written: \"1,234.56\" (default: comma between thousands, point before decimals) or \"1.234,56\" (point between thousands, comma before decimals)." },
+      tax_rate: { type: "number", minimum: 0, maximum: 100, description: "Optional tax as a percentage from 0 to 100 with up to 2 decimals, such as 10 or 8. Gives {{tax}} (the total times the rate, rounded half up to the decimals shown) and {{total_with_tax}}; {{total}} stays before tax. Without it, a template that uses {{tax}} or {{total_with_tax}} is refused." },
       sheet: priceSheet, output,
-      template: text("Workspace path to the original .docx template. It must include {{customer}} and {{total}} outside the item row and may use {{item_count}}. Item placeholders {{sku}}, {{product}}, {{quantity}}, {{unit_price}} and {{amount}} go in one table row, which is repeated for each item."),
-      reply_template: text("Workspace path to a UTF-8 .txt reply letter with {{customer}} and {{total}} and, optionally, {{item_count}}. A line with item placeholders ({{sku}}, {{product}}, {{quantity}}, {{unit_price}}, {{amount}}) is repeated for each item."),
+      template: text("Workspace path to the original .docx template. It must include {{customer}} and {{total}} outside the item row and may use {{item_count}}, {{currency}}, {{tax}} and {{total_with_tax}} (the last three only when the matching option is given). Item placeholders {{sku}}, {{product}}, {{quantity}}, {{unit_price}} and {{amount}} go in one table row, which is repeated for each item."),
+      reply_template: text("Workspace path to a UTF-8 .txt reply letter with {{customer}} and {{total}} and, optionally, {{item_count}}, {{currency}}, {{tax}} and {{total_with_tax}}. A line with item placeholders ({{sku}}, {{product}}, {{quantity}}, {{unit_price}}, {{amount}}) is repeated for each item."),
       reply: text("New .txt path for the draft reply in this workspace."),
     }, ["customer", "items", "prices", "template", "reply_template", "output", "reply"]),
-    run({ customer, items, prices, sku_column, product_column, price_column, sheet, template, reply_template, output, reply }, { files }) {
+    run({ customer, items, prices, sku_column, product_column, price_column, currency, number_format, tax_rate, sheet, template, reply_template, output, reply }, { files }) {
       const saveDocument = newFile(files, output, "docx");
       const saveReply = newFile(files, reply, "txt");
       const result = quote(
@@ -268,8 +271,12 @@ export function makeTools(decodeBase64: (s: string) => Uint8Array, newPause: () 
         table(files, prices, { sheet, requireSheet: true }),
         decode(read(files, reply_template, "txt")),
         { sku: sku_column, product: product_column, price: price_column },
+        { currency, numberFormat: number_format, taxRate: tax_rate },
       );
-      const document = saveDocument(fillDocx(read(files, template, "docx"), result.fields, { required: ["customer", "total"], items: result.items }));
+      const word = read(files, template, "docx");
+      const names = docxFields(word, ITEM_FIELDS);
+      checkOptional([...names.fields, ...(names.item_fields ?? [])], result.fields, "The template");
+      const document = saveDocument(fillDocx(word, result.fields, { required: ["customer", "total"], items: result.items }));
       try {
         return JSON.stringify({ output: document, reply: saveReply(result.reply) });
       } catch (error) {

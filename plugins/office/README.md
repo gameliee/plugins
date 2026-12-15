@@ -128,7 +128,7 @@ it.
 
 Your own price list can keep its headings. Name the columns when you ask,
 for example "the SKU is in Item code, the name in Description and the price in
-Unit price (VND)". The agent passes them as `sku_column`, `product_column` and
+Unit price". The agent passes them as `sku_column`, `product_column` and
 `price_column`; without them the columns must be called `sku`, `product` and
 `price_vnd`. A heading must appear once in the first row. Spaces at its ends
 and the way an accent is stored are ignored; letters and capitals must match.
@@ -155,14 +155,33 @@ one visible worksheet need no `sheet`.
   positive whole number. The same SKU may not appear twice ("DEN-01 is listed
   twice; combine the quantities."). The quotation lists the items in the order
   given.
+- `currency` (optional): text of 1 to 10 characters, such as `VND`, `USD` or
+  `€`. It is the placeholder `{{currency}}` in both templates, which need not
+  use it.
+- `number_format` (optional): `"1,234.56"` (the default: a comma between
+  thousands, a point before decimals) or `"1.234,56"` (a point between
+  thousands, a comma before decimals), for every amount.
+- `tax_rate` (optional): a percentage from 0 to 100 with up to 2 decimals, such
+  as `10` or `8`. It adds `{{tax}}` and `{{total_with_tax}}`; `{{total}}` stays
+  the total before tax.
 
 Fields the tool computes: for each item `sku`, `product`, `quantity`,
 `unit_price` and `amount` (quantity times unit price); once, `customer`,
-`total` (the sum of the amounts) and `item_count`. Amounts use commas
-(`425,000`). The total must stay an exact whole number.
+`total` (the sum of the amounts) and `item_count`, and `currency`, `tax` and
+`total_with_tax` when their option is given. Prices are whole numbers or have
+up to 2 decimals (`12.5` and `12.50` are the same price). Amounts and the total
+are added in whole hundredths, never as floating-point numbers, so `12.50` times
+3 is exactly `37.50`. When any quoted price has cents, every amount shows 2
+decimals (`10.00`, `2.50`); otherwise none (`425,000`). `tax` is the total
+times the rate, rounded half up to the decimals shown (a whole unit when none
+are shown), and `total_with_tax` is the total plus it. Using `{{tax}}` or
+`{{total_with_tax}}` without `tax_rate`, or `{{currency}}` without `currency`,
+is refused, naming the option to give. The total, and the total with tax, must
+stay an exact number.
 
 The DOCX template must include `{{customer}}` and `{{total}}` outside the item
-row, and may use `{{item_count}}`. Put the item placeholders (`{{sku}}`,
+row, and may use `{{item_count}}`, `{{currency}}`, `{{tax}}` and
+`{{total_with_tax}}`. Put the item placeholders (`{{sku}}`,
 `{{product}}`, `{{quantity}}`, `{{unit_price}}`, `{{amount}}`) in one table row.
 That row is repeated once per item, in order, and each copy is filled with that
 item's values. Other rows, such as a heading row, appear once. A document can
@@ -177,13 +196,13 @@ with an item placeholder is repeated once per item. The template must include
 if it names an unknown field, has a stray, unclosed or invalid `{{ }}`, or is over
 20,000 characters.
 
-Each item needs one exact SKU, a positive whole quantity and a price as whole
-VND before tax. The SKU in the price list may have spaces at its ends, but its
+Each item needs one exact SKU, a positive whole quantity and a before-tax price
+in the price list. The SKU in the price list may have spaces at its ends, but its
 letters and capitals must match. If another row has the same code apart from
 capitals or spaces, the tool refuses and names the rows (as numbered in Excel),
 so one approved price is kept. The tool stops, and writes nothing, when the SKU
 of any item is missing or appears twice in the price list, the customer, items,
-reply template or DOCX template break these rules, when the price is missing or not a whole number, or when
+reply template or DOCX template break these rules, when the price is missing, not positive or has more than 2 decimals, or when
 the price cell is a formula.
 
 ## Totals and groups over a large sheet

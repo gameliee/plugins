@@ -33,13 +33,54 @@ function checkRequest(customer: unknown, items: unknown): { customer: string, it
   return { customer: name, items: checked }
 }
 
-function amount(value: number) {
-  return String(value).replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+export type Options = { currency?: unknown, numberFormat?: unknown, taxRate?: unknown }
+
+const FORMATS = ['1,234.56', '1.234,56']
+
+// Money is counted in integer hundredths (cents) and written from them, so no sum or rounding goes through a float.
+// `decimals` shows two decimals; without it every amount is a whole number of units.
+function amount(cents: number | bigint, decimals: boolean, format: string) {
+  const [group, point] = format === FORMATS[1] ? ['.', ','] : [',', '.']
+  const digits = String(cents).padStart(3, '0')
+  const whole = digits.slice(0, -2).replace(/\B(?=(\d{3})+(?!\d))/g, group)
+  return decimals ? whole + point + digits.slice(-2) : whole
+}
+
+// The most a line, the total or the total with tax may be: whole units that are safe integers, in cents.
+const LIMIT = BigInt(Number.MAX_SAFE_INTEGER) * 100n
+const badPrice = (sku: string) => `Enter a positive price for ${sku} with at most 2 decimals, as a plain number without separators, a currency symbol or a formula.`
+const tooLarge = () => new Error('The total is too large to quote exactly. Check quantities and unit prices.')
+
+function checkOptions({ currency, numberFormat, taxRate }: Options) {
+  let code: string | undefined
+  if (currency !== undefined) {
+    code = typeof currency === 'string' ? strip(currency) : ''
+    if (!code || code.length > 10 || unsafeText.test(code)) throw new Error('Give currency on one line, 1 to 10 characters, without control or hidden characters.')
+  }
+  const format = numberFormat === undefined ? FORMATS[0] : numberFormat
+  if (typeof format !== 'string' || !FORMATS.includes(format)) throw new Error(`number_format must be "${FORMATS[0]}" or "${FORMATS[1]}".`)
+  // The rate in hundredths of a percent.
+  let rate: number | undefined
+  if (taxRate !== undefined) {
+    rate = typeof taxRate === 'number' ? Math.round(taxRate * 100) : NaN
+    if (!(rate >= 0 && rate <= 10000 && rate / 100 === taxRate)) throw new Error('tax_rate must be a number from 0 to 100 with at most 2 decimals.')
+  }
+  return { code, format, rate }
 }
 
 // Per item, in this order. A table row (DOCX) or a line (reply) that uses one of them is repeated for each item.
 export const ITEM_FIELDS = ['sku', 'product', 'quantity', 'unit_price', 'amount']
 const GLOBAL_FIELDS = ['customer', 'total', 'item_count']
+// Only there when the matching option is given.
+const OPTIONAL_FIELDS: Record<string, string> = { currency: 'currency', tax: 'tax_rate', total_with_tax: 'tax_rate' }
+
+// A template that uses a field whose option was not given is refused, saying which option to give.
+export function checkOptional(names: Iterable<string>, fields: Fields, where: string) {
+  for (const name of names) {
+    const option = OPTIONAL_FIELDS[name]
+    if (option && !Object.hasOwn(fields, name)) throw new Error(`${where} uses {{${name}}}, but no ${option} was given. Give ${option} or remove {{${name}}}.`)
+  }
+}
 
 type Fields = Record<string, string>
 
@@ -51,7 +92,8 @@ function fillReply(template: string, fields: Fields, items: Fields[]) {
   const used = new Set<string>()
   const fill = (line: string, values: Fields, outside: boolean) => line.replace(PLACEHOLDER, (_, inner: string) => {
     const name = placeholderName(inner)!
-    if (!Object.hasOwn(values, name)) throw new Error(`The reply template uses {{${name}}}, which is not a field. Use ${[...GLOBAL_FIELDS, ...ITEM_FIELDS].join(', ')}.`)
+    checkOptional([name], values, 'The reply template')
+    if (!Object.hasOwn(values, name)) throw new Error(`The reply template uses {{${name}}}, which is not a field. Use ${[...GLOBAL_FIELDS, ...Object.keys(OPTIONAL_FIELDS), ...ITEM_FIELDS].join(', ')}.`)
     if (outside) used.add(name)
     return values[name]
   })
@@ -68,8 +110,9 @@ function fillReply(template: string, fields: Fields, items: Fields[]) {
 export type Columns = { sku?: string, product?: string, price?: string }
 export type Quote = { fields: Fields, items: Fields[], reply: string }
 
-export function quote(customerName: unknown, requested: unknown, rows: Cell[][], replyTemplate: string, columns: Columns = {}): Quote {
+export function quote(customerName: unknown, requested: unknown, rows: Cell[][], replyTemplate: string, columns: Columns = {}, options: Options = {}): Quote {
   const { customer, items: wanted } = checkRequest(customerName, requested)
+  const { code, format, rate } = checkOptions(options)
   const [header, ...priced] = rows
   // A company's own price list keeps its headings; the caller names them.
   const names = [columns.sku ?? 'sku', columns.product ?? 'product', columns.price ?? 'price_vnd']
@@ -93,7 +136,7 @@ export function quote(customerName: unknown, requested: unknown, rows: Cell[][],
     return { row, number: i + 2, code: code == null ? null : code.trim() }
   })
 
-  let total = 0
+  let total = 0n
   const lines = wanted.map(({ sku, quantity }) => {
     // Compare codes ignoring spaces at the ends and capitals; only an exact code may be quoted.
     const similar = codes.filter(entry => entry.code?.toLowerCase() === sku.toLowerCase())
@@ -114,15 +157,33 @@ export function quote(customerName: unknown, requested: unknown, rows: Cell[][],
     if (typeof value === 'object' && value) {
       throw new Error(`The price for ${sku} is a formula. Type the approved before-tax price as a plain number in the price list and try again.`)
     }
-    const unit = typeof value === 'string' && /^[1-9][0-9]*$/.test(value) ? Number(value) : value
-    if (typeof unit !== 'number' || !Number.isSafeInteger(unit) || unit <= 0) {
-      throw new Error(`Enter a positive whole VND price for ${sku}, without separators or formulas.`)
-    }
-    const line = quantity * unit
+    // A whole number or one with 1 or 2 decimals, as a number or as plain text (a CSV cell).
+    const unit = typeof value === 'string' && /^(0|[1-9][0-9]*)(\.[0-9]{1,2})?$/.test(value) ? Number(value) : value
+    const cents = typeof unit === 'number' ? Math.round(unit * 100) : NaN
+    if (!(cents > 0 && Number.isFinite(cents))) throw new Error(badPrice(sku))
+    if (!Number.isSafeInteger(cents)) throw tooLarge()
+    if (cents / 100 !== unit) throw new Error(badPrice(sku))
+    const line = BigInt(quantity) * BigInt(cents)
     total += line
-    if (!Number.isSafeInteger(line) || !Number.isSafeInteger(total)) throw new Error('The total is too large to quote exactly. Check quantities and unit prices.')
-    return { sku, product, quantity: String(quantity), unit_price: amount(unit), amount: amount(line) }
+    if (line > LIMIT || total > LIMIT) throw tooLarge()
+    return { sku, product, quantity: String(quantity), cents, line }
   })
-  const fields = { customer, total: amount(total), item_count: String(lines.length) }
-  return { fields, items: lines, reply: fillReply(replyTemplate, fields, lines) }
+  // Two decimals everywhere when any quoted price has cents.
+  const decimals = lines.some(line => line.cents % 100 !== 0)
+  const items = lines.map(({ sku, product, quantity, cents, line }) => ({
+    sku, product, quantity, unit_price: amount(cents, decimals, format), amount: amount(line, decimals, format),
+  }))
+  const fields: Fields = { customer, total: amount(total, decimals, format), item_count: String(lines.length) }
+  if (code !== undefined) fields.currency = code
+  if (rate !== undefined) {
+    // The tax is rounded half up to the unit shown: a cent, or a whole unit when no amount has cents.
+    const step = decimals ? 1n : 100n
+    const divisor = 10000n * step
+    const tax = ((total * BigInt(rate) * 2n + divisor) / (2n * divisor)) * step
+    const withTax = total + tax
+    if (withTax > LIMIT) throw tooLarge()
+    fields.tax = amount(tax, decimals, format)
+    fields.total_with_tax = amount(withTax, decimals, format)
+  }
+  return { fields, items, reply: fillReply(replyTemplate, fields, items) }
 }

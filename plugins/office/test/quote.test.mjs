@@ -20,7 +20,7 @@ test("reads a company's own column headings", () => {
   assert.throws(() => quote(customer, [lamp], rows, template, { sku: 'Item code', product: 'Item code', price: 'Unit price (VND)' }), /three different columns/)
 })
 
-test('several exact SKUs, before tax, with comma-separated integer VND, in the order given', () => {
+test('several exact SKUs, before tax, with comma-separated whole prices, in the order given', () => {
   const rows = [header, ['DEN-010', 'Other', 9], item, ['DEN-02', 'Reading lamp', 365000], ['DEN-03', 'Night lamp', '795000']]
   const { fields, items, reply } = run(rows, [{ sku: 'DEN-03', quantity: 1 }, lamp, { sku: 'DEN-02', quantity: 3 }])
   assert.deepEqual(fields, { customer, total: '6,990,000', item_count: '3' })
@@ -56,7 +56,7 @@ test('a missing, ambiguous or computed price never becomes a quote', () => {
     [[...header, 'price_vnd'], [...item, 999]], [header, item, [formula, 'Other', 1]]]) {
     assert.throws(() => run(rows), /price|SKU/)
   }
-  for (const price of [null, true, formula, '=2+2', '1.000', '1,000', ' 5', '1e3', 1.2, -1, 0, Infinity, NaN, Number.MAX_SAFE_INTEGER]) {
+  for (const price of [null, true, formula, '=2+2', '1.000', '1,000', ' 5', '1e3', 1.234, -1, 0, Infinity, NaN, Number.MAX_SAFE_INTEGER]) {
     assert.throws(() => run([header, [item[0], item[1], price]]), /price|total/)
   }
 })
@@ -74,9 +74,9 @@ test('one bad SKU among several stops the whole quotation and is named', () => {
 test('a formula price says so; other bad prices keep the general message', () => {
   assert.throws(() => run([header, [item[0], item[1], { formula: 'B2*2', value: 5000 }]]),
     { message: 'The price for DEN-01 is a formula. Type the approved before-tax price as a plain number in the price list and try again.' })
-  for (const price of [null, '=2+2', '1.000', -1, 0, 1.2]) {
+  for (const price of [null, '=2+2', '1.000', -1, 0, 1.234]) {
     assert.throws(() => run([header, [item[0], item[1], price]]),
-      { message: 'Enter a positive whole VND price for DEN-01, without separators or formulas.' })
+      { message: 'Enter a positive price for DEN-01 with at most 2 decimals, as a plain number without separators, a currency symbol or a formula.' })
   }
   // A formula price on another SKU does not matter.
   assert.doesNotThrow(() => run([header, item, ['DEN-02', 'Other', { formula: 'B2*2' }]]))
@@ -171,4 +171,109 @@ test('reply template: refuses unknown, malformed, missing-required or oversized 
   assert.equal(run([header, item], [lamp], ok + ' '.repeat(20000 - ok.length)).reply.length > 0, true)
   // Item fields may be left out.
   assert.equal(run([header, item], [lamp], '{{customer}} {{total}}').reply, 'Sample Trading Ltd 5,100,000')
+})
+
+const price = (value, quantity = 1) => quote(customer, [{ sku: 'A', quantity }], [header, ['A', 'Lamp', value]], '{{customer}} {{total}}')
+
+test('prices with cents: amounts and the total are exact and show two decimals', () => {
+  const one = price(12.5, 3)
+  assert.deepEqual(one.items, [{ sku: 'A', product: 'Lamp', quantity: '3', unit_price: '12.50', amount: '37.50' }])
+  assert.equal(one.fields.total, '37.50')
+  // Sums that floats get wrong: 0.1 x 3, 19.99 x 3, and 0.1 + 0.2 over two items.
+  assert.equal(price(0.1, 3).fields.total, '0.30')
+  assert.equal(price(19.99, 3).fields.total, '59.97')
+  const two = quote(customer, [{ sku: 'A', quantity: 1 }, { sku: 'B', quantity: 1 }], [header, ['A', 'One', 0.1], ['B', 'Two', 0.2]], template)
+  assert.equal(two.fields.total, '0.30')
+  assert.equal(price(1234567.89, 1000).fields.total, '1,234,567,890.00')
+  // Text prices, as read from a CSV.
+  for (const [text, total] of [['12.5', '12.50'], ['12.50', '12.50'], ['0.5', '0.50'], ['7', '7'], ['3.00', '3']]) {
+    assert.equal(price(text).fields.total, total, text)
+  }
+})
+
+test('one price with cents gives every amount two decimals; whole prices give none', () => {
+  const rows = [header, ['A', 'Whole', 10], ['B', 'Cents', 2.5], ['C', 'Unquoted', 1.25]]
+  const mixed = quote(customer, [{ sku: 'A', quantity: 2 }, { sku: 'B', quantity: 3 }], rows, template)
+  assert.deepEqual(mixed.items.map(i => [i.unit_price, i.amount]), [['10.00', '20.00'], ['2.50', '7.50']])
+  assert.equal(mixed.fields.total, '27.50')
+  // A price with decimals that is not quoted does not matter.
+  const whole = quote(customer, [{ sku: 'A', quantity: 2 }], rows, template)
+  assert.deepEqual([whole.items[0].unit_price, whole.items[0].amount, whole.fields.total], ['10', '20', '20'])
+})
+
+test('number_format "1.234,56" swaps the separators; the default is "1,234.56"', () => {
+  const european = { numberFormat: '1.234,56' }
+  const eu = quote(customer, [lamp], [header, item], template, {}, european)
+  assert.deepEqual([eu.items[0].unit_price, eu.items[0].amount, eu.items[0].quantity, eu.fields.total], ['425.000', '5.100.000', '12', '5.100.000'])
+  assert.match(eu.reply, /12 x 425\.000 VND = 5\.100\.000 VND/)
+  const cents = quote(customer, [{ sku: 'A', quantity: 1000 }], [header, ['A', 'Lamp', 1234.56]], template, {}, european)
+  assert.equal(cents.fields.total, '1.234.560,00')
+  assert.equal(cents.items[0].unit_price, '1.234,56')
+  assert.equal(quote(customer, [{ sku: 'A', quantity: 1 }], [header, ['A', 'Lamp', 0.05]], template, {}, { numberFormat: '1,234.56' }).fields.total, '0.05')
+  assert.equal(quote(customer, [{ sku: 'A', quantity: 1 }], [header, ['A', 'Lamp', 0.05]], template, {}, european).fields.total, '0,05')
+})
+
+test('tax_rate adds {{tax}} and {{total_with_tax}}; {{total}} stays before tax', () => {
+  const tax = (value, rate, quantity = 1, numberFormat) => quote(customer, [{ sku: 'A', quantity }], [header, ['A', 'Lamp', value]], template, {}, { taxRate: rate, numberFormat }).fields
+  assert.deepEqual(tax(12.5, 10, 3), { customer, total: '37.50', item_count: '1', tax: '3.75', total_with_tax: '41.25' })
+  assert.deepEqual(tax(12.5, 8, 3), { customer, total: '37.50', item_count: '1', tax: '3.00', total_with_tax: '40.50' })
+  assert.deepEqual(tax(425000, 10, 12), { customer, total: '5,100,000', item_count: '1', tax: '510,000', total_with_tax: '5,610,000' })
+  assert.equal(tax(425000, 10, 12, '1.234,56').total_with_tax, '5.610.000')
+  assert.equal(tax(425000, 7.5, 12).tax, '382,500')
+  assert.equal(tax(100, 0).tax, '0')
+  assert.equal(tax(100.5, 0).tax, '0.00')
+  assert.equal(tax(100, 100).total_with_tax, '200')
+})
+
+test('tax is rounded half up to the decimals shown', () => {
+  const tax = (value, rate) => quote(customer, [{ sku: 'A', quantity: 1 }], [header, ['A', 'Lamp', value]], template, {}, { taxRate: rate }).fields
+  // 1.05 x 10% = 0.105 -> 0.11, and 0.05 x 10% = 0.005 -> 0.01, where floats would round down.
+  assert.deepEqual([tax(1.05, 10).tax, tax(1.05, 10).total_with_tax], ['0.11', '1.16'])
+  assert.equal(tax(0.05, 10).tax, '0.01')
+  assert.equal(tax(0.04, 10).tax, '0.00')
+  // Whole amounts show no decimals: 15 x 10% = 1.5 -> 2; 1005 x 8.5% = 85.425 -> 85.
+  assert.deepEqual([tax(15, 10).tax, tax(15, 10).total_with_tax], ['2', '17'])
+  assert.equal(tax(1005, 8.5).tax, '85')
+  assert.equal(tax(14, 10).tax, '1')
+  // Cents: 33.33 x 8.25% = 2.749725 -> 2.75.
+  assert.equal(tax(33.33, 8.25).tax, '2.75')
+})
+
+test('the total with tax must stay exact', () => {
+  const many = { sku: 'A', quantity: Math.floor(Number.MAX_SAFE_INTEGER * 0.6) }
+  const rows = [header, ['A', 'Lamp', 1]]
+  assert.throws(() => quote(customer, [many], rows, template, {}, { taxRate: 100 }), /too large/)
+  assert.doesNotThrow(() => quote(customer, [many], rows, template, {}, { taxRate: 50 }))
+  // A price whose hundredths are not a safe integer is too large too.
+  assert.throws(() => price(Number.MAX_SAFE_INTEGER / 100 + 1), /too large/)
+})
+
+test('currency is a placeholder in the reply, and is not required', () => {
+  const letter = 'Dear {{customer}}, total {{total}} {{currency}}'
+  const usd = quote(customer, [{ sku: 'A', quantity: 3 }], [header, ['A', 'Lamp', 12.5]], letter, {}, { currency: 'USD' })
+  assert.equal(usd.fields.currency, 'USD')
+  assert.equal(usd.reply, 'Dear Sample Trading Ltd, total 37.50 USD')
+  assert.equal(quote(customer, [lamp], [header, item], '{{ currency }}{{total}} {{customer}}', {}, { currency: '  € ' }).reply, '€5,100,000 Sample Trading Ltd')
+  assert.equal(quote(customer, [lamp], [header, item], '{{customer}} {{total}}', {}, { currency: 'VND' }).reply, 'Sample Trading Ltd 5,100,000')
+  assert.ok(!('currency' in run([header, item]).fields))
+})
+
+test('{{currency}}, {{tax}} and {{total_with_tax}} are refused in the reply when they were not asked for', () => {
+  const ask = (field, options) => quote(customer, [lamp], [header, item], `{{customer}} {{total}} {{${field}}}`, {}, options)
+  assert.throws(() => ask('tax'), { message: 'The reply template uses {{tax}}, but no tax_rate was given. Give tax_rate or remove {{tax}}.' })
+  assert.throws(() => ask('total_with_tax', { currency: 'USD' }), /\{\{total_with_tax\}\}, but no tax_rate/)
+  assert.throws(() => ask('currency', { taxRate: 10 }), { message: 'The reply template uses {{currency}}, but no currency was given. Give currency or remove {{currency}}.' })
+  assert.throws(() => ask('Tax', { taxRate: 10 }), /\{\{Tax\}\}, which is not a field/)
+  assert.match(ask('tax', { taxRate: 10 }).reply, /510,000$/)
+})
+
+test('currency, number_format and tax_rate are checked', () => {
+  const bad = options => () => quote(customer, [lamp], [header, item], template, {}, options)
+  for (const currency of ['', '   ', 'x'.repeat(11), 'a\nb', 'a\u200bb', 5, null, true]) assert.throws(bad({ currency }), /currency/, String(currency))
+  assert.equal(quote(customer, [lamp], [header, item], template, {}, { currency: 'x'.repeat(10) }).fields.currency.length, 10)
+  for (const numberFormat of ['1 234,56', '1,234', '', 'eu', 3, null]) assert.throws(bad({ numberFormat }), /number_format must be "1,234\.56" or "1\.234,56"/, String(numberFormat))
+  for (const taxRate of [-1, 100.01, 101, 8.123, 0.001, '10', NaN, Infinity, true, null]) assert.throws(bad({ taxRate }), /tax_rate must be a number from 0 to 100 with at most 2 decimals/, String(taxRate))
+  for (const taxRate of [0, 8, 10, 8.25, 100]) assert.doesNotThrow(bad({ taxRate }))
+  // Undefined options are not given.
+  assert.doesNotThrow(bad({ currency: undefined, numberFormat: undefined, taxRate: undefined }))
 })
