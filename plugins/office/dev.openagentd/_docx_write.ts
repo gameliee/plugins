@@ -42,7 +42,7 @@ function paragraph(props: string, runs: string): string {
   return `<w:p>${props ? `<w:pPr>${props}</w:pPr>` : ""}${runs}</w:p>`;
 }
 
-function only(block: Json, where: string, allowed: string[]) {
+export function only(block: Json, where: string, allowed: string[]) {
   for (const key of Object.keys(block)) {
     if (!allowed.includes(key)) throw new Error(`${where}: ${key} is not an option.`);
   }
@@ -61,7 +61,7 @@ function list(block: Json, where: string, out: Writer, style: string, numId: num
 // Text such as "520,000,000", "1.150", "12,75%" or "-3.5": an optional sign, digits with , . or space between
 // them, an optional %, and at least one digit.
 const NUMBER_TEXT = /^[-+]?[\d., ]*%?$/;
-const isNumber = (value: string | number) => typeof value === "number" || (/\d/.test(value) && NUMBER_TEXT.test(value.trim()));
+export const isNumber = (value: string | number) => typeof value === "number" || (/\d/.test(value) && NUMBER_TEXT.test(value.trim()));
 
 function table(block: Json, where: string, out: Writer): string {
   only(block, where, ["type", "header", "rows", "footer"]);

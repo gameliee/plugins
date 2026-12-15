@@ -27,7 +27,7 @@ function workspace(initial = {}) {
 
 test("only read_rows, summarize_rows, read_docx, read_pptx and docx_fields are read-only", () => {
   const tools = makeTools(() => assert.fail());
-  assert.deepEqual(tools.map(t => t.name).sort(), ["docx_fields", "fill_docx", "fill_pptx", "quotation", "read_docx", "read_pptx", "read_rows", "summarize_rows", "write_docx", "write_xlsx"]);
+  assert.deepEqual(tools.map(t => t.name).sort(), ["docx_fields", "fill_docx", "fill_pptx", "quotation", "read_docx", "read_pptx", "read_rows", "summarize_rows", "write_docx", "write_pptx", "write_xlsx"]);
   assert.deepEqual(tools.filter(t => t.readOnly).map(t => t.name).sort(), ["docx_fields", "read_docx", "read_pptx", "read_rows", "summarize_rows"]);
 });
 

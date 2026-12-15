@@ -1,6 +1,6 @@
 # office
 
-Reads rows from local XLSX and CSV files, reads the text and chart data of DOCX documents and the text and chart data of PPTX presentations, creates new XLSX workbooks and DOCX documents, fills
+Reads rows from local XLSX and CSV files, reads the text and chart data of DOCX documents and the text and chart data of PPTX presentations, creates new XLSX workbooks, DOCX documents and PPTX decks, fills
 `{{placeholder}}` text in DOCX and PPTX templates, and builds a draft quotation of one
 or several products from a customer name, a list of items and a price list. Everything happens on files in the session's
 workspace. The plugin never sends email and never writes to any remote service.
@@ -13,6 +13,7 @@ workspace. The plugin never sends email and never writes to any remote service.
 | `write_xlsx` | Creates a new `.xlsx` with 1 to 20 sheets, each `{name, rows, formats?}`. Text stays text, even if it starts with `=`. A first row of text becomes a dark, frozen heading row with filter buttons; numbers get thousands separators and columns fit their contents. Cells can be formulas and columns can have formats (see below). |
 | `write_docx` | Creates a new `.docx` from `blocks`, with no template: `heading` (level 1 to 3), `paragraph` (`\n` is a line break), `bullets`, `numbered` (each list starts at 1) and `table` (`header`, `rows` and an optional bold `footer` row such as a total, all of text or numbers; a short row is padded, a longer one refused; numbers and text like `"520,000,000"` are right-aligned, numbers written as given). A4, Arial, Word's Heading 1 to 3 styles, and a bold shaded table header row that repeats on each page. No other formatting and no images. |
 | `fill_docx` | Replaces `{{name}}` placeholders in a `.docx` and saves a new file (see Placeholder names below). A value may be text or a number. A line break (`\n`) in a value becomes a line break in Word; other control characters are refused. With `rows`, one table row is repeated for a list (see Repeating a table row below). |
+| `write_pptx` | Creates a new `.pptx` deck from `slides`, with no template (see Writing a deck below): each slide has a `title` and at most one of `bullets`, a `table` or a `chart` (bar, column, line or pie), with optional `notes`. A slide with none of the three, and an optional `subtitle`, is a title slide. 16:9, Arial, dark text on white with one accent colour; the font shrinks to fit. Use `fill_pptx` when the user has a template. |
 | `fill_pptx` | Takes a `.pptx` `template`, a new `.pptx` `output` and `values` (name to text or number), replaces the `{{name}}` placeholders in slide text, table cells, group shapes and speaker notes, and saves a new file; an existing `output` is refused. The same names, values and refusals as `fill_docx` (see Placeholder names below): every placeholder needs a value and every value a placeholder, and the message names the ones that do not match. A placeholder split across runs still works and takes the formatting of the run where it starts; a `\n` in a value becomes a line break (`a:br`) with that formatting. Slide layouts and masters are left as they are, and every other part is copied unchanged. A placeholder in a place the tool does not fill (alt text, a link address, a chart, a date field) is refused, as is a signed deck. Rows are not repeated. `read_pptx` shows where the fields are. |
 | `read_docx` | Read-only. Returns the text and charts of a `.docx` as `parts` of `{part, text, charts?}`: the body, then each header and footer (empty ones left out). One line per paragraph, a line break as `\n`, a tab as `\t`, each table row as one line with its cells joined by ` | `, and `{{placeholders}}` as written even when Word split them across runs. `text` is the document with every tracked change accepted. A part that shows charts also has `charts`, in document order: each `{title?, series: [{name?, categories, values}]}`, read from the values cached in the chart part (what Word shows; the embedded workbook is never opened), with the same rules as `read_pptx`: `categories` are strings, `values` are numbers or `null`, and a chart part that is missing or damaged is left out. A chart in a deleted run or in a fallback copy is not read. A part that has tracked changes also has `changes`, in document order: `{kind: "inserted" | "deleted", text, author?, date?, paragraph}`, one per `w:ins` or `w:del` element (a move is a deletion and an insertion; formatting changes are not listed), with `paragraph` the line of `text` it sits in (the row, in a table). A part whose text is all deleted is still listed, with empty `text`. When `word/comments.xml` has comments the result has `comments`: `{author?, date?, text, on?}` in document order, with `on` the body text between the comment's range markers (cut at 500 characters); replies are separate comments. The agent is told to report pending changes and comments to the user. No formatting, pictures or footnotes. Text, chart data, changes and comments together are cut at 200,000 characters, with `"truncated": true` (kept in that order: the text, then the charts, then the changes, then the comments; the first chart, change or comment that does not fit and all after it are left out). Use it to review a draft, to pull numbers out of a report, to see where a template's fields sit and to check a filled file. |
 | `docx_fields` | Read-only. Takes the template `path` and lists the `{{placeholders}}` of a `.docx` template, so the agent knows which values to ask for: `fields` (outside the item row) and, when a table row holds item placeholders, `item_fields`. `row_fields` lists, for each table row that holds placeholders, the names in that row (left out when no row does), so you can see which row could repeat. Names appear once, in the order first seen in the body, then headers and footers. It refuses the same broken templates `fill_docx` refuses. |
@@ -297,6 +298,34 @@ order of first appearance, ignoring case, at most 5,000 (then
   over more than about 1,000 rows) is saved with no results at all: the plugin
   runtime stops a tool that computes for 5 s without a break.
 
+## Writing a deck
+
+`write_pptx` takes `output` (a new `.pptx`) and 1 to 100 `slides`:
+
+```json
+{
+  "output": "review.pptx",
+  "slides": [
+    { "title": "Quarterly review", "subtitle": "Sales team", "notes": "Welcome.\nStart on time." },
+    { "title": "Highlights", "bullets": ["Revenue up 12%", "Two new distributors"] },
+    { "title": "Prices", "table": { "header": ["Item", "Qty", "Amount"], "rows": [["Lamp", 12, "1,800,000"], ["Desk", 2, "6,900,000"]], "footer": ["Total", 14, "8,700,000"] } },
+    { "title": "Revenue", "chart": { "type": "column", "title": "Million VND", "categories": ["Q1", "Q2", "Q3"], "series": [{ "name": "North", "values": [120, 135, 150] }, { "name": "South", "values": [90, 100, null] }] } },
+    { "title": "Thank you" }
+  ]
+}
+```
+
+- `title` is one line of up to 150 characters; `subtitle` one line of up to 200, only on a slide with no bullets, table or chart. A slide with only a title (and subtitle) uses the Title Slide layout, whether it is the first, a divider or the last.
+- `bullets`: 1 to 30 lines of up to 300 characters, one level. Text is not formatted: a leading `- ` or spaces are written as they are.
+- `table`: `header`, `rows` and an optional bold `footer` row, with the rules of `write_docx` tables except the size: up to 20 columns and 30 rows (the header and the footer are extra), cells of up to 200 characters. A short row is padded, a longer one refused; numbers and text such as `"520,000,000"` or `"12,75%"` are right-aligned. The header row is filled with the accent colour and the footer sits under a heavier line.
+- `chart`: `type` (`bar` is horizontal, `column` vertical), an optional one-line `title`, 1 to 50 `categories` and 1 to 6 `series` of `{name, values}` with one number (or `null`) per category; a pie has exactly 1 series and shows percentages. Series use the theme's accent colours in order. The chart part stores the values it shows and points to an embedded workbook (`Sheet1`, categories in column A, one column per series), so PowerPoint's "Edit Data" works and Quick Look can draw it.
+- `notes`: speaker notes of up to 10,000 characters, `\n` starting a new paragraph. A notes master is added only when a deck has notes.
+- The deck is 16:9 with one slide master, three layouts (Title Slide, Title and Content, Title Only) and a theme whose fonts are Arial, which shows Vietnamese. There are no slide numbers, pictures or inline formatting.
+
+Text is sized from an estimate of its width, not measured by a layout engine: the title shrinks from 32 pt to 20 pt (a title slide's from 44 pt to 24 pt), bullets from 28 pt to 16 pt in one column and, when that is not enough, 20 pt to 10 pt in two columns (a second text box beside the first), and a table from 18 pt to 6 pt, preferring a size at which no word breaks inside a cell. A slide whose text cannot fit at the smallest size is refused with a message to shorten it or put some on another slide. `read_pptx` on the result returns the titles, bullets (one line each), table rows, notes and chart series as written.
+
+Checked with python-pptx (it opens the deck, lists the layouts, tables and chart data and saves it again) and Quick Look. Quick Look draws a table row at least 0.25 in high, so a table of more than about 20 rows runs past the bottom of the slide there; PowerPoint uses the row height the file gives. Quick Look also draws every pie as a single disc, even in a file made by PowerPoint. The deck has not been opened in PowerPoint itself.
+
 ## What is preserved and what is not
 
 Preserved:
@@ -310,6 +339,7 @@ Preserved:
 Not preserved or not supported:
 
 - `write_docx` makes a plain document from the five block types: no bold or italic runs, links, images, page numbers, headers or footers, and it does not edit an existing file.
+- `write_pptx` makes a plain deck: no pictures, shapes, inline formatting, animations, slide numbers or sections, one level of bullets, one bullet list, table or chart per slide, and it does not edit an existing deck.
 - `write_xlsx` makes a plain workbook: formulas, number formats and a heading
   row, but no colours, charts or merged cells. It does not edit an existing
   workbook. A title row above the heading is not supported: the first row is

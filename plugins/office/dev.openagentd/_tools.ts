@@ -2,6 +2,7 @@ import type { ToolDef, WorkspaceFiles } from "openagentd";
 import { docxFields, docxText, fillDocx } from "./_docx.ts";
 import { fillPptx, pptxText } from "./_pptx.ts";
 import { writeDocx } from "./_docx_write.ts";
+import { writePptx } from "./_pptx_write.ts";
 import { ITEM_FIELDS, checkOptional, quote } from "./_quote.ts";
 import { finish, finishLater } from "./_job.ts";
 import { ENCODINGS, type Encoding } from "./_codepage.ts";
@@ -234,6 +235,40 @@ export function makeTools(decodeBase64: (s: string) => Uint8Array, newPause: () 
     run({ template, values, output }, { files }) {
       const save = newFile(files, output, "pptx");
       return JSON.stringify({ output: save(fillPptx(read(files, template, "pptx"), values)) });
+    },
+  }, {
+    name: "write_pptx",
+    description: "Create a new local PowerPoint deck from scratch, without a template, saved at `output` (the new file's path; this tool has no `path` input): a talk, a report, a pitch. Each of `slides` has a title and at most one of bullets, a table or a chart, and optional speaker notes. A slide with only a title (and subtitle) is a title slide: use one first. The deck is 16:9 with Arial text (it shows Vietnamese correctly), dark text on white and one accent colour; the font shrinks to fit long titles, many bullets and big tables, and a slide whose text cannot fit is refused with a message to shorten it or split it. A chart is a real PowerPoint chart (bar, column, line or pie) with its values stored in an embedded workbook, so the user can change them with \"Edit Data\" in PowerPoint. There are no pictures, no other formatting and one level of bullets. Writes a new file only; never replace an existing file by other means. Check the result with read_pptx. Use fill_pptx when the user has a template.",
+    input: input({
+      output: text("New .pptx path in this workspace."),
+      slides: {
+        description: "1 to 100 slides, in order.",
+        type: "array", minItems: 1, maxItems: 100,
+        items: input({
+          title: text("Slide title on one line, up to 150 characters."),
+          subtitle: text("One line, up to 200 characters, only on a title slide: a slide with no bullets, table or chart."),
+          bullets: { type: "array", minItems: 1, maxItems: 30, items: { type: "string" }, description: "1 to 30 bullets, each one line of up to 300 characters, in one level. Text is not formatted, so \"- \" or leading spaces are written as they are." },
+          table: input({
+            header: { type: "array", minItems: 1, maxItems: 20, items: { type: "string" }, description: "Column headings, 1 to 20." },
+            rows: { type: "array", maxItems: 30, description: "Up to 30 rows of cells, each text (up to 200 characters) or a number. A row with fewer cells than the header is padded; a longer row is refused. Numbers are written as given and right-aligned, so format a price or a date as text if it needs separators; text such as \"520,000,000\", \"1.150\" or \"12,75%\" is right-aligned like a number, and so is the heading of a column that holds only such values.", items: { type: "array", items: { type: ["string", "number"] } } },
+            footer: { type: "array", description: "Optional last row, such as a Total: cells as in a row, written bold under a heavier line.", items: { type: ["string", "number"] } },
+          }, ["header", "rows"]),
+          chart: input({
+            type: { type: "string", enum: ["bar", "column", "line", "pie"], description: "bar has horizontal bars, column vertical ones; a pie has exactly 1 series." },
+            title: text("Optional chart title on one line."),
+            categories: { type: "array", minItems: 1, maxItems: 50, items: { type: "string" }, description: "Category labels, 1 to 50: the x axis, or the slices of a pie." },
+            series: {
+              type: "array", minItems: 1, maxItems: 6, description: "1 to 6 series (exactly 1 for a pie), each with one value per category.",
+              items: input({ name: text("Series name."), values: { type: "array", items: { type: ["number", "null"] }, description: "One number per category, in the order of `categories`; null for a missing point." } }, ["name", "values"]),
+            },
+          }, ["type", "categories", "series"]),
+          notes: text("Speaker notes, up to 10,000 characters; \\n starts a new line."),
+        }, ["title"]),
+      },
+    }, ["output", "slides"]),
+    run({ output, slides }, { files }) {
+      const save = newFile(files, output, "pptx");
+      return JSON.stringify({ output: save(writePptx(slides)) });
     },
   }, {
     name: "quotation",

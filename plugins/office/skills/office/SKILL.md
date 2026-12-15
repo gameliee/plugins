@@ -1,13 +1,13 @@
 ---
 name: office
-description: Read selected XLSX or CSV rows, total, count or group a whole large XLSX or CSV, read the text and chart data of a DOCX (with its tracked changes and comments) or the text and chart data of a PPTX presentation, create a new XLSX, write a new DOCX from text, fill a DOCX or PPTX template, or draft a local quotation of one or several products from a customer's email and a price list. Use for local Office files, not cloud documents.
+description: Read selected XLSX or CSV rows, total, count or group a whole large XLSX or CSV, read the text and chart data of a DOCX (with its tracked changes and comments) or the text and chart data of a PPTX presentation, create a new XLSX, write a new DOCX from text, write a new PPTX deck, fill a DOCX or PPTX template, or draft a local quotation of one or several products from a customer's email and a price list. Use for local Office files, not cloud documents.
 ---
 
 # Local Office files
 
 Use `mcp` with `server: "office"`. Search with an empty query for the tool
 schemas, then call the requested tool. Use it when the user asks, in plain
-words, to read a spreadsheet, a PowerPoint deck or a Word draft with tracked changes and comments, make a workbook, write a Word document, fill a Word or PowerPoint template or prepare
+words, to read a spreadsheet, a PowerPoint deck or a Word draft with tracked changes and comments, make a workbook, write a Word document, make a PowerPoint deck, fill a Word or PowerPoint template or prepare
 a quotation from a customer's request and a price list. Do not use it for Google Docs,
 Sheets or any cloud file.
 
@@ -99,6 +99,20 @@ say which file holds the result, and leave the original unchanged.
   placeholders, so you can see which row to repeat. Totals and other
   placeholders outside that row stay in `fields`; a name is in `fields` or in
   `rows`, not both.
+- `write_pptx`: create a new PowerPoint deck at `output` with no template (a talk,
+  a report, a pitch). `slides` is a list of `{title, subtitle?, bullets?, table?,
+  chart?, notes?}`: a title on one line, and at most one of `bullets` (1 to 30
+  one-line texts), `table` (`{header, rows, footer?}` as for `write_docx`, up to
+  20 columns and 30 rows) or `chart` (`{type: "bar" | "column" | "line" | "pie",
+  title?, categories, series: [{name, values}]}`, one value or `null` per
+  category, a pie with 1 series). A slide with none of the three is a title
+  slide and may have a `subtitle`: open with one. Plan the deck first: one
+  message per slide, short bullets, numbers in a table or chart rather than in
+  sentences; split long lists over several slides, as the tool refuses text that
+  does not fit. There are no pictures; say so if the user wants them. Put
+  numbers only in `values` you got from the user or a file, never invented.
+  `notes` are speaker notes. Check the result with `read_pptx`. Use `fill_pptx`
+  when the user has a template.
 - `fill_pptx`: fills a PowerPoint template. `template` is the .pptx, `output` a
   new .pptx and `values` maps names to text or numbers, with the same name rules
   as `fill_docx`. Run `read_pptx` first: the `{{placeholders}}` are in its
