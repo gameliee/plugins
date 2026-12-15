@@ -129,7 +129,7 @@ export function pptxText(bytes: Uint8Array): { slides: Slide[]; truncated?: true
     const cutNotes = take(notes);
     const charts: Chart[] = [];
     if (!truncated) {
-      for (const chart of chartsOf(parts, path, chartIds)) {
+      for (const chart of chartsOf(parts, path, chartIds, left)) {
         const size = chartSize(chart);
         if (size > left) { truncated = true; break; }
         left -= size;
@@ -158,6 +158,7 @@ type Paragraph = { runs: Run[]; breaks: number[]; matches: Match[] };
 function fillPart(xml: string, fields: Fields, used: Set<string>, missing: Set<string>, label: string): string {
   const open: string[] = [];
   const stack: Pick<Paragraph, "runs" | "breaks">[] = [];
+  const lengthStack: number[] = []; // the text length of each paragraph's runs so far
   const paragraphs: Paragraph[] = [];
   let current: Run | null = null;
   let rprStart = -1;
@@ -167,9 +168,9 @@ function fillPart(xml: string, fields: Fields, used: Set<string>, missing: Set<s
       const parent = open[open.length - 1];
       open.push(name);
       const paragraph = stack[stack.length - 1];
-      if (name === "a:p") stack.push({ runs: [], breaks: [] });
+      if (name === "a:p") { stack.push({ runs: [], breaks: [] }); lengthStack.push(0); }
       else if (paragraph && ((parent === "a:p" && (name === "a:br" || name === "a:fld")) || (parent === "a:r" && name !== "a:t" && name !== "a:rPr"))) {
-        paragraph.breaks.push(paragraph.runs.reduce((n, r) => n + r.text.length, 0));
+        paragraph.breaks.push(lengthStack[lengthStack.length - 1]);
       } else if (name === "a:r") rpr = "";
       else if (name === "a:rPr" && parent === "a:r") rprStart = xml.lastIndexOf("<", end - 1);
       else if (name === "a:t" && parent === "a:r" && paragraph) {
@@ -189,8 +190,9 @@ function fillPart(xml: string, fields: Fields, used: Set<string>, missing: Set<s
         current.end = end === current.start ? end : xml.lastIndexOf("<", end - 1);
         current.split = `</a:t></a:r>${rpr ? `<a:br>${rpr}</a:br>` : "<a:br/>"}<a:r>${rpr}<a:t>`;
         stack[stack.length - 1].runs.push(current);
+        lengthStack[lengthStack.length - 1] += current.text.length;
         current = null;
-      } else if (name === "a:p" && stack.length) paragraphs.push({ ...stack.pop()!, matches: [] });
+      } else if (name === "a:p" && stack.length) { lengthStack.pop(); paragraphs.push({ ...stack.pop()!, matches: [] }); }
     },
   });
 
@@ -198,11 +200,13 @@ function fillPart(xml: string, fields: Fields, used: Set<string>, missing: Set<s
   for (const paragraph of paragraphs) {
     const full = paragraph.runs.map(r => r.text).join("");
     if (!full.includes("{{") && !full.includes("}}")) continue;
+    let next = 0; // the first break that is after the placeholders so far; both lists are in order
     for (const m of full.matchAll(PLACEHOLDER)) {
       const name = placeholderName(m[1]);
       if (name === null) throw invalidName(m[0], label);
       if (!Object.prototype.hasOwnProperty.call(fields, name)) { missing.add(name); continue; }
-      if (paragraph.breaks.some(b => b > m.index! && b < m.index! + m[0].length)) {
+      while (next < paragraph.breaks.length && paragraph.breaks[next] <= m.index!) next++;
+      if (next < paragraph.breaks.length && paragraph.breaks[next] < m.index! + m[0].length) {
         throw new Error(`The placeholder {{${name}}} in ${label} has a line break or a field, such as a date or a slide number, inside it. Retype it as plain text without that item and try again.`);
       }
       paragraph.matches.push({ s: m.index!, e: m.index! + m[0].length, name });

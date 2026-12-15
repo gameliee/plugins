@@ -14,7 +14,12 @@ const WORD = "[\\p{L}\\p{N}\\p{M}]+";
 const NAME = new RegExp(`^${WORD}(?:[ _-]${WORD})*$`, "u");
 
 export function placeholderName(inner: string): string | null {
-  const name = inner.normalize("NFC").replace(/^ +| +$/g, "");
+  // Not a regular expression: a long run of spaces inside the braces would take quadratic time.
+  const composed = inner.normalize("NFC");
+  let a = 0, b = composed.length;
+  while (a < b && composed[a] === " ") a++;
+  while (b > a && composed[b - 1] === " ") b--;
+  const name = composed.slice(a, b);
   return NAME.test(name) ? name : null;
 }
 
@@ -25,6 +30,20 @@ export function quoted(text: string): string {
 
 export function invalidName(raw: string, where: string): Error {
   return new Error(`The placeholder ${quoted(raw)} in ${where} is not a valid name. Use letters, digits, spaces, _ or -, such as {{contact_name}}.`);
+}
+
+// The text of some XML with its tags cut out, as `replace(/<[^>]*>/g, "")` gives it, but linear in the length on
+// input such as "<<<<": that pattern rescans the rest of the text from every "<".
+function withoutTags(xml: string): string {
+  let out = "", i = 0;
+  for (;;) {
+    const a = xml.indexOf("<", i);
+    if (a < 0) return out + xml.slice(i);
+    const b = xml.indexOf(">", a);
+    if (b < 0) return out + xml.slice(i);
+    out += xml.slice(i, a);
+    i = b + 1;
+  }
 }
 
 // The first "{{" with no "}}" to close it, or "}}" with no "{{" before it, outside the complete
@@ -128,16 +147,24 @@ export function paragraphEdits({ runs, matches }: { runs: Run[]; matches: Match[
   return edits;
 }
 
-// Edits never overlap, so applying them from the end keeps the earlier offsets valid.
+// Edits never overlap, so one pass over them in order builds the result.
 export function apply(text: string, base: number, edits: Edit[]): string {
-  edits.sort((x, y) => y.from - x.from || y.to - x.to);
-  for (const e of edits) text = text.slice(0, e.from - base) + e.text + text.slice(e.to - base);
-  return text;
+  edits.sort((x, y) => x.from - y.from || x.to - y.to);
+  const out: string[] = [];
+  let pos = 0;
+  for (const e of edits) {
+    if (e.from - base < pos || e.to < e.from) throw new Error("This document could not be filled safely. Simplify the template and try again.");
+    out.push(text.slice(pos, e.from - base), e.text);
+    pos = e.to - base;
+  }
+  out.push(text.slice(pos));
+  return out.join("");
 }
 
 function fillPart(xml: string, fill: Fill, label: string): string {
   const { fields, items, itemNames, missing, scan } = fill;
   const stack: Run[][] = [];
+  const lengthStack: number[] = []; // the text length of each paragraph's runs so far
   const paragraphs: Paragraph[] = [];
   const trackedStack: boolean[] = [];
   const breakStack: number[][] = [];
@@ -157,10 +184,10 @@ function fillPart(xml: string, fill: Fill, label: string): string {
       const inRun = open[open.length - 1] === "w:r" && name !== "w:t" && name !== "w:rPr" && name !== "w:lastRenderedPageBreak";
       open.push(name);
       if (inRun && stack.length) {
-        breakStack[breakStack.length - 1].push(stack[stack.length - 1].reduce((n, r) => n + r.text.length, 0));
+        breakStack[breakStack.length - 1].push(lengthStack[lengthStack.length - 1]);
       }
       if (name === "w:tr") { rowStack.push(rows.push({ start: xml.lastIndexOf("<", end - 1), end }) - 1); }
-      else if (name === "w:p") { stack.push([]); trackedStack.push(false); breakStack.push([]); rowsOfParagraph.push([...rowStack]); deleted = ""; }
+      else if (name === "w:p") { stack.push([]); lengthStack.push(0); trackedStack.push(false); breakStack.push([]); rowsOfParagraph.push([...rowStack]); deleted = ""; }
       else if ((name === "w:ins" || name === "w:del" || name === "w:moveFrom" || name === "w:moveTo") && trackedStack.length) trackedStack[trackedStack.length - 1] = true;
       else if (name === "w:t" && stack.length) {
         current = { open: xml.lastIndexOf("<", end - 1), start: end, end, attrs, name, text: "" };
@@ -176,10 +203,12 @@ function fillPart(xml: string, fill: Fill, label: string): string {
         // <w:t/> closes where it opened; otherwise the end tag may contain spaces.
         current.end = end === current.start ? end : xml.lastIndexOf("<", end - 1);
         stack[stack.length - 1].push(current);
+        lengthStack[lengthStack.length - 1] += current.text.length;
         current = null;
       } else if (name === "w:delText") inDelText = false;
       else if (name === "w:tr") rows[rowStack.pop()!].end = end;
       else if (name === "w:p" && stack.length) {
+        lengthStack.pop();
         paragraphs.push({ runs: stack.pop()!, tracked: trackedStack.pop()!, marks: deleted, breaks: breakStack.pop()!, rows: rowsOfParagraph.pop()!, matches: [] });
         deleted = "";
       }
@@ -193,11 +222,13 @@ function fillPart(xml: string, fill: Fill, label: string): string {
     if (!full.includes("{{") && !full.includes("}}") && !marks.includes("{{") && !marks.includes("}}")) continue;
     if (tracked) throw new Error(`A placeholder in ${label} is inside tracked changes. Accept or reject all changes in Word and try again.`);
     const matches = paragraph.matches;
+    let next = 0; // the first break that is after the placeholders so far; both lists are in order
     for (const m of full.matchAll(PLACEHOLDER)) {
       const name = placeholderName(m[1]);
       if (name === null) throw invalidName(m[0], label);
       if (!scan && !Object.prototype.hasOwnProperty.call(fields, name) && !itemNames.has(name)) { missing.add(name); continue; }
-      if (breaks.some(b => b > m.index! && b < m.index! + m[0].length)) {
+      while (next < breaks.length && breaks[next] <= m.index!) next++;
+      if (next < breaks.length && breaks[next] < m.index! + m[0].length) {
         throw new Error(`The placeholder {{${name}}} in ${label} has a tab or line break, or another non-text item such as a special hyphen, symbol or picture, inside it. Retype it as plain text without that item and try again.`);
       }
       matches.push({ s: m.index!, e: m.index! + m[0].length, name });
@@ -287,7 +318,7 @@ function walk(bytes: Uint8Array, fill: Fill): Map<string, Uint8Array> {
     if (!PART.test(path)) {
       // A placeholder left in a part this tool does not fill would reach the
       // customer unfilled. Join the text across runs before looking.
-      if (/^word\/.*\.xml$/.test(path) && decode(data).replace(/<[^>]*>/g, "").includes("{{")) {
+      if (/^word\/.*\.xml$/.test(path) && withoutTags(decode(data)).includes("{{")) {
         throw new Error(`The template has a placeholder in ${path}, such as a footnote or comment, which is not filled. Move it into the main text, a table, a header or a footer.`);
       }
       continue;
@@ -389,6 +420,8 @@ type Comment = { author?: string; date?: string; text: string; on?: string };
 type TextPart = { part: "body" | "header" | "footer"; text: string; charts?: Chart[]; changes?: Change[] };
 
 const COMMENT_ON = 500;
+// A comment range is kept to 1,000 characters (the comment shows 500 of it, after trimming), and a part keeps at most 1,000 open and 10,000 in all.
+const RANGE_TEXT = 2 * COMMENT_ON, MAX_OPEN_RANGES = 1000, MAX_RANGES = 10000;
 
 // The plain text of one part: a line per paragraph, a table row per line with its cells joined by
 // " | ", a line break as \n and a tab as \t. Text deleted or moved away by a tracked change and the fallback copy
@@ -404,7 +437,15 @@ function partText(xml: string): { text: string; changes: Change[]; ranges: Map<s
   const changes: Change[] = [];
   const ranges = new Map<string, string>();
   const charts: string[] = [];
-  const live = new Set<string>(); // ranges that have started and not ended
+  // Ranges that have started and not ended, with where their text begins in `flat`, the text of the part
+  // from the start of the oldest of them.
+  const live = new Map<string, number>();
+  let flat = "";
+  const finish = (id: string) => {
+    ranges.set(id, flat.slice(live.get(id)!, live.get(id)! + RANGE_TEXT).replace(/[\ud800-\udbff]$/, ""));
+    live.delete(id);
+    if (!live.size) flat = "";
+  };
   // Open w:ins, w:del, w:moveFrom and w:moveTo elements, innermost last.
   const tracking: Change[] = [];
   let inText: "" | "w:t" | "w:delText" = "";
@@ -412,7 +453,7 @@ function partText(xml: string): { text: string; changes: Change[]; ranges: Map<s
   const top = () => stack[stack.length - 1];
   const add = (value: string) => {
     top().text += value;
-    for (const id of live) ranges.set(id, ranges.get(id)! + value);
+    if (live.size) flat += value;
   };
   // Inside a deletion or a move away, nothing is part of the accepted text.
   const removed = () => tracking.some(c => c.kind === "deleted");
@@ -438,9 +479,12 @@ function partText(xml: string): { text: string; changes: Change[]; ranges: Map<s
         top().pending.push(change);
         tracking.push(change);
       } else if (name === "w:commentRangeStart" && attrs["w:id"] !== undefined) {
-        ranges.set(attrs["w:id"], "");
-        live.add(attrs["w:id"]);
-      } else if (name === "w:commentRangeEnd" && attrs["w:id"] !== undefined) live.delete(attrs["w:id"]);
+        const id = attrs["w:id"];
+        if ((live.size < MAX_OPEN_RANGES || live.has(id)) && (ranges.size < MAX_RANGES || ranges.has(id))) {
+          ranges.set(id, "");
+          live.set(id, flat.length);
+        }
+      } else if (name === "w:commentRangeEnd" && live.has(attrs["w:id"])) finish(attrs["w:id"]);
       else if (container(name)) stack.push({ name, text: "", lines: [], pending: [] });
     },
     text(value) {
@@ -461,7 +505,7 @@ function partText(xml: string): { text: string; changes: Change[]; ranges: Map<s
       const parent = top();
       if (name === "w:p") {
         parent.lines.push(frame.text);
-        for (const id of live) ranges.set(id, ranges.get(id)! + "\n");
+        if (live.size) flat += "\n";
       } else if (name === "w:tc") parent.lines.push(frame.lines.join("\n")); // a row's lines are its cells
       else if (name === "w:tr") parent.lines.push(frame.lines.join(" | "));
       else if (name === "w:txbxContent") parent.text += frame.lines.join("\n"); // the parent is the paragraph that holds the box
@@ -473,6 +517,7 @@ function partText(xml: string): { text: string; changes: Change[]; ranges: Map<s
       } else parent.pending.push(...frame.pending);
     },
   });
+  for (const id of [...live.keys()]) finish(id);
   // Changes outside any paragraph have no line.
   for (const change of stack[0].pending) if (change.text !== "") changes.push(change);
   return { text: stack[0].lines.join("\n"), changes, ranges, charts };
@@ -561,7 +606,7 @@ export function docxText(bytes: Uint8Array): { parts: TextPart[]; comments?: Com
   result.forEach((item, i) => {
     if (truncated || !extras[i].charts.length) return;
     const kept: Chart[] = [];
-    for (const chart of chartsOf(parts, extras[i].path, extras[i].charts)) {
+    for (const chart of chartsOf(parts, extras[i].path, extras[i].charts, left)) {
       if (!fits(chartSize(chart))) break;
       kept.push(chart);
     }
@@ -580,8 +625,8 @@ export function docxText(bytes: Uint8Array): { parts: TextPart[]; comments?: Com
   const comments: Comment[] = [];
   const names = parts.get("word/comments.xml");
   if (names && !truncated) {
-    const order = [...ranges.keys()];
-    const all = commentList(decode(names)).map((c, n) => ({ c, n, at: order.indexOf(c.id) }));
+    const order = new Map([...ranges.keys()].map((id, i) => [id, i]));
+    const all = commentList(decode(names)).map((c, n) => ({ c, n, at: order.get(c.id) ?? -1 }));
     // Commented text first, in the order it appears; the rest after it, in file order.
     all.sort((x, y) => (x.at < 0 ? 1 : 0) - (y.at < 0 ? 1 : 0) || x.at - y.at || x.n - y.n);
     for (const { c: { id, ...comment } } of all) {

@@ -374,6 +374,13 @@ Not preserved or not supported:
   the end of a sheet are not counted and not returned.
 - A number in a spreadsheet with more than 15 digits before the decimal point is
   refused. Store long codes as text.
+- A CSV cell of more than 32,767 characters (Excel's own limit) is refused with a
+  message. A number cell of more than 64 characters is not a valid number. A
+  number format of more than 255 characters is not taken for a date format.
+- A chart with more than 50 series, or more than 100,000 categories or values
+  in all, is left out of `read_docx` and `read_pptx` like a damaged one.
+  The text of a comment range is read up to 1,000 characters, at most 1,000
+  ranges open at once and 10,000 in all.
 - Output goes only to new files. If the output exists, the tool refuses.
   The agent is also told never to replace, overwrite, move or rename over an
   existing file by other means, shell included. To update a file, it writes the

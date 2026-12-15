@@ -311,6 +311,10 @@ function decodeCsv(bytes: Uint8Array, encoding?: Encoding): string {
 
 const isEmpty = (row: Cell[]) => row.every(value => value == null || value === '')
 
+// Excel's own limit for the text of a cell.
+const maxCell = 32767
+const cellTooLarge = () => Error(`A cell in this CSV is larger than ${maxCell.toLocaleString('en-US')} characters, the most a spreadsheet cell holds. Check that a quote is not missing, or split the text.`)
+
 function* readCsv(text: string, append: Append): Job<void> {
   if (text.includes('\0')) throw Error('Save this file as UTF-8 CSV.')
   // Excel in some locales (such as Vietnamese) separates fields with ; because , is the decimal mark.
@@ -323,16 +327,41 @@ function* readCsv(text: string, append: Append): Job<void> {
     else if (ch === '\n' || ch === '\r') break scan
   }
   const delimiter = semicolon && !comma ? ';' : ','
-  const field = new RegExp(`(?:"((?:[^"]|"")*)"|([^${delimiter}"\\r\\n]*))(${delimiter}|\\r\\n?|\\n|$)`, 'y')
-  let row: Cell[] = [], number = 1
+  // A quoted field is read with indexOf, not a regular expression: a long one would overflow the regex stack.
+  const plain = new RegExp(`[^${delimiter}"\\r\\n]*`, 'y')
+  let row: Cell[] = [], number = 1, at = 0
   let fields = 0
-  while (field.lastIndex < text.length || row.length) {
-    const match = field.exec(text)
-    if (!match) throw Error(`Check the quotes in CSV row ${number}.`)
+  while (at < text.length || row.length) {
+    let value: string
+    if (text[at] === '"') {
+      value = ''
+      for (let from = at + 1; ; from = at + 1) {
+        at = text.indexOf('"', from)
+        if (at < 0) throw Error(`Check the quotes in CSV row ${number}.`)
+        value += text.slice(from, at)
+        if (value.length > maxCell) throw cellTooLarge()
+        if (text[at + 1] !== '"') break
+        value += '"'
+        at++
+      }
+      at++
+    } else {
+      plain.lastIndex = at
+      value = plain.exec(text)![0]
+      at = plain.lastIndex
+      if (value.length > maxCell) throw cellTooLarge()
+    }
+    let last = true
+    if (at < text.length) {
+      const ch = text[at]
+      if (ch === delimiter) last = false
+      else if (ch !== '\r' && ch !== '\n') throw Error(`Check the quotes in CSV row ${number}.`)
+      at += ch === '\r' && text[at + 1] === '\n' ? 2 : 1
+    }
     if (row.length === maxColumn) throw Error('Too many CSV columns.')
-    row.push(match[1] === undefined ? match[2] : match[1].replace(/""/g, '"'))
+    row.push(value)
     if (++fields % SLICE === 0) yield
-    if (match[3] !== delimiter) {
+    if (last) {
       append(number++, row)
       row = []
     }
@@ -388,10 +417,12 @@ function* sharedStrings(xml: string): Job<string[]> {
 }
 
 function number(text: string): number {
-  const match = /^[+-]?(?:(\d+)\.?(\d*)|\.(\d+))(?:[eE][+-]?\d+)?$/.exec(text.trim())
-  if (!match) throw Error('A spreadsheet number is not valid. Re-enter it as a plain number.')
+  // The longest number Excel stores is far shorter; the cap also keeps the pattern from running long on a hostile cell.
+  const trimmed = text.trim()
+  const match = trimmed.length <= 64 ? /^[+-]?(\d*)\.?(\d*)(?:[eE][+-]?\d+)?$/.exec(trimmed) : null
+  if (!match || !/\d/.test(match[1] + match[2])) throw Error('A spreadsheet number is not valid. Re-enter it as a plain number.')
   const value = Number(text)
-  const digits = ((match[1] ?? '') + (match[2] ?? '') + (match[3] ?? '')).replace(/^0+|0+$/g, '')
+  const digits = (match[1] + match[2]).replace(/^0+|0+$/g, '')
   const tooPrecise = () => Error('A spreadsheet number is too large, too small or too precise to read exactly.')
   if (!Number.isFinite(value)) throw tooPrecise()
   // Rounding a calculated decimal to what Excel shows is safe; rounding to 15
@@ -408,8 +439,9 @@ function number(text: string): number {
 const builtinDates = new Set([14, 15, 16, 17, 18, 19, 20, 21, 22, 45, 46, 47])
 
 function isDateFormat(code: string): boolean {
+  if (code.length > 255) return false // Excel allows no more; not a date format
   if (/\[(h+|m+|s+)\]/i.test(code)) return false // elapsed time, not a calendar date
-  const bare = code.replace(/"[^"]*"|\\.|\[[^\]]*\]|_.|\*./g, '')
+  const bare = code.replace(/"[^"]*"|\\.|\[[^\]\[]*\]|_.|\*./g, '')
   return /[dmyhs]/i.test(bare)
 }
 

@@ -32,8 +32,9 @@ export function relationships(parts: Map<string, Uint8Array>, part: string): Rel
   return found;
 }
 
-// A chart with more points than this in one series is not read.
+// A chart with more categories, or more values, than this in all its series, or more series than MAX_SERIES, is not read.
 const MAX_POINTS = 100000;
+const MAX_SERIES = 50;
 
 // The cached values of a chart part, which is what PowerPoint shows; the workbook it was made from is
 // never opened. A series has a name (c:tx), categories (c:cat, or c:xVal of a scatter chart) and
@@ -54,10 +55,12 @@ export function chartData(xml: string): Chart {
   let inTitle = false;
   let inText = false;
   let levels = 0;
+  let stored = 0; // the points read so far
+  const lengths = { cat: 0, val: 0 }; // the length of the lists of the series so far
   let idx = -1; // the index of the c:pt being read
   let value: string | null = null; // the text of its c:v
   const point = (i: number, v: string) => {
-    if (!acc || !field || i < 0 || i >= MAX_POINTS) throw new Error("chart");
+    if (!acc || !field || i < 0 || i >= MAX_POINTS || ++stored > 2 * MAX_POINTS) throw new Error("chart");
     if (field === "tx") acc.name ??= v;
     else if (levels <= 1) acc[field].set(i, v);
   };
@@ -65,7 +68,10 @@ export function chartData(xml: string): Chart {
     open(name, attrs) {
       const parent = path[path.length - 1];
       path.push(name);
-      if (name === "c:ser") acc = { cat: new Map(), val: new Map(), size: { cat: 0, val: 0 } };
+      if (name === "c:ser") {
+        if (series.length >= MAX_SERIES) throw new Error("chart");
+        acc = { cat: new Map(), val: new Map(), size: { cat: 0, val: 0 } };
+      }
       else if (acc && parent === "c:ser" && FIELDS[name]) { field = FIELDS[name]; levels = 0; }
       else if (name === "c:title" && parent === "c:chart") { hasTitle = true; inTitle = true; }
       else if (inTitle && name === "a:p") paragraphs.push("");
@@ -93,15 +99,17 @@ export function chartData(xml: string): Chart {
       } else if (name === "c:pt" && field && value !== null) { point(idx, value); value = null; }
       else if (acc && parent === "c:ser" && FIELDS[name]) field = null;
       else if (name === "c:ser" && acc) {
-        const list = <T,>(map: Map<number, string>, size: number, empty: T, make: (v: string) => T) => {
+        const list = <T,>(which: "cat" | "val", map: Map<number, string>, size: number, empty: T, make: (v: string) => T) => {
           let n = size;
           for (const i of map.keys()) if (i >= n) n = i + 1;
+          // The lists are made only when they fit: a count in the file never sizes an array that does not.
+          if ((lengths[which] += n) > MAX_POINTS) throw new Error("chart");
           return Array.from({ length: n }, (_, i) => (map.has(i) ? make(map.get(i)!) : empty));
         };
         series.push({
           ...(acc.name !== undefined && acc.name.trim() !== "" && { name: acc.name.normalize("NFC") }),
-          categories: list(acc.cat, acc.size.cat, "", v => v.normalize("NFC")),
-          values: list(acc.val, acc.size.val, null as number | null, v => (v.trim() !== "" && Number.isFinite(Number(v)) ? Number(v) : null)),
+          categories: list("cat", acc.cat, acc.size.cat, "", v => v.normalize("NFC")),
+          values: list("val", acc.val, acc.size.val, null as number | null, v => (v.trim() !== "" && Number.isFinite(Number(v)) ? Number(v) : null)),
         });
         acc = null;
       }
@@ -113,15 +121,24 @@ export function chartData(xml: string): Chart {
 
 // The chart parts that `part` (a slide, or a part of a document) shows, by relationship id in the order
 // given. A chart part that is missing or damaged is left out, and the rest of the file is still read.
-export function chartsOf(parts: Map<string, Uint8Array>, part: string, ids: string[]): Chart[] {
+// Charts are built while `left` characters of text are not used up (see chartSize); the first chart that
+// goes past it is the last one returned.
+export function chartsOf(parts: Map<string, Uint8Array>, part: string, ids: string[], left = Infinity): Chart[] {
   if (!ids.length) return [];
   const targets = new Map(relationships(parts, part).filter(rel => rel.type.endsWith("/chart")).map(rel => [rel.id, rel.target]));
   const charts: Chart[] = [];
+  const built = new Map<string, Chart | null>(); // a chart shown again is read once
   for (const id of ids) {
     const target = targets.get(id);
     const bytes = target === undefined ? undefined : parts.get(target);
     if (!bytes) continue;
-    try { charts.push(chartData(decode(bytes))); } catch { /* damaged: skip this chart */ }
+    if (!built.has(target!)) {
+      try { built.set(target!, chartData(decode(bytes))); } catch { built.set(target!, null); /* damaged: skip this chart */ }
+    }
+    const chart = built.get(target!);
+    if (!chart) continue;
+    charts.push(chart);
+    if ((left -= chartSize(chart)) < 0) break;
   }
   return charts;
 }
