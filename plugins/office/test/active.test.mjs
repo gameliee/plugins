@@ -35,6 +35,10 @@ const unsafeWord = {
   'an embedded part with no relationship': { 'word/embeddings/oleObject1.bin': new Uint8Array([77, 90]) },
   'an embedded part in a nested folder': { 'word/charts/embeddings/book.xlsx': new Uint8Array([80, 75]) },
   'an internal link with a file scheme': { 'word/_rels/document.xml.rels': rels(rel('hyperlink', 'file:///etc/hosts')) },
+  'a workbook linked from the document, not a chart': { 'word/_rels/document.xml.rels': rels(rel('package', 'embeddings/book.xlsx')), 'word/embeddings/book.xlsx': new Uint8Array([80, 75]) },
+  'a chart package that is not a workbook': { 'word/charts/_rels/chart1.xml.rels': rels(rel('package', '../embeddings/x.docm')), 'word/embeddings/x.docm': new Uint8Array([80, 75]) },
+  'a chart workbook next to another embedded part': { 'word/charts/_rels/chart1.xml.rels': rels(rel('package', '../embeddings/book.xlsx')), 'word/embeddings/book.xlsx': new Uint8Array([80, 75]), 'word/embeddings/oleObject1.bin': new Uint8Array([77, 90]) },
+  'a chart workbook outside the file': { 'word/charts/_rels/chart1.xml.rels': rels(rel('package', 'file:///share/book.xlsx', 'External')) },
 }
 
 test('fill_docx and docx_fields refuse a template with active or remote content, and say how to fix it', () => {
@@ -53,6 +57,13 @@ test('web and mail links and ordinary relationships are kept, and the other part
   }
   const out = unpack(fillDocx(word(parts), { name: 'Bob' }))
   for (const path of Object.keys(parts)) assert.deepEqual(out.get(path), encode(parts[path]))
+})
+
+test("a chart's own data workbook is not refused", () => {
+  const book = new Uint8Array([80, 75, 3, 4])
+  const parts = { 'word/charts/_rels/chart1.xml.rels': rels(rel('package', '../embeddings/Microsoft_Excel_Sheet1.xlsx')), 'word/embeddings/Microsoft_Excel_Sheet1.xlsx': book }
+  const out = unpack(fillDocx(word(parts), { name: 'Bob' }))
+  assert.deepEqual(out.get('word/embeddings/Microsoft_Excel_Sheet1.xlsx'), book)
 })
 
 test('read_docx reads a file with active content', () => {

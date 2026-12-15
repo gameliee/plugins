@@ -335,4 +335,9 @@ test('a deck of 100 slides with tables is written in one call and a deck written
     { slide: 2, title: 'Next', text: 'An' },
   ])
   assert.ok(data.has('b.pptx'))
+  await call('write_pptx', { output: 'c.pptx', slides: [{ title: 'Sales for {{team}}', chart: { type: 'column', categories: ['Q1', 'Q2'], series: [{ name: 'Sales', values: [1, 2] }] } }] })
+  await call('fill_pptx', { template: 'c.pptx', output: 'd.pptx', values: { team: 'North' } })
+  const charted = JSON.parse(await call('read_pptx', { path: 'd.pptx' }))
+  assert.equal(charted.slides[0].title, 'Sales for North')
+  assert.deepEqual(charted.slides[0].charts[0].series[0].values, [1, 2])
 })

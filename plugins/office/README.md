@@ -372,11 +372,14 @@ Not preserved or not supported:
   would go into the new file: any relationship that points outside the file other
   than a link to an `http:`, `https:` or `mailto:` address, an OLE object,
   package, attached template, frame, subdocument or external link relationship,
-  any part under an `embeddings/` folder (which includes the workbook behind a
-  chart), and, in a deck, a link action that runs a program or a macro or opens a
+  any part under an `embeddings/` folder, and, in a deck, a link action that runs
+  a program or a macro or opens a
   file (`ppaction://program`, `ppaction://macro`, `ppaction://hlinkfile`). The
   message says what was found and to remove it in Word or PowerPoint and save a
-  copy. The read tools still read such files.
+  copy. One case is allowed: the `.xlsx` a chart links to with a `package`
+  relationship from its own `charts/_rels/` file, which holds the chart's data
+  for "Edit Data". So a template with charts, such as a deck from `write_pptx`,
+  can be filled. The read tools still read such files.
 - Placeholders in footnotes, endnotes and comments are not filled. A template
   with one there is refused, so a quotation never goes out half-filled. The
   same goes for the document properties (File > Info > Properties in Word) and
