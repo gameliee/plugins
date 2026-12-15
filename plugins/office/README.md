@@ -258,7 +258,7 @@ Not preserved or not supported:
 
 - Paths must be relative to the workspace: no absolute paths, `..`, backslashes
   or empty parts.
-- File types are checked by extension: `.xlsx`, `.csv`, `.docx`, `.txt`.
+- File types are checked by extension: `.xlsx`, `.csv`, `.docx`, `.pptx`, `.txt`.
 - At most 10 MiB per input file, and at most 5,000 rows per read. Empty rows at
   the end of a sheet are not counted and not returned.
 - A number in a spreadsheet with more than 15 digits before the decimal point is
@@ -268,6 +268,9 @@ Not preserved or not supported:
   existing file by other means, shell included. To update a file, it writes the
   result to a new file beside it (for example `prices-updated.xlsx`), says which
   file holds the result, and leaves the original unchanged.
+- Do not run two writers on the same folder at the same time. The plugin checks
+  that an output does not exist just before it writes, but the host has no
+  exclusive create, so a file another program creates in between can be replaced.
 
 ## Errors and recovery
 
