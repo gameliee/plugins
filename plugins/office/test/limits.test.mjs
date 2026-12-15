@@ -22,6 +22,16 @@ function within(run) {
   return { result, error }
 }
 
+// Work on 4n against n, best of three runs each: about 4 when linear, about 16
+// when quadratic. A ratio holds on a slow runner, where a fixed bound does not.
+function linear(make, run) {
+  const best = input => Math.min(...[0, 1, 2].map(() => { const t = performance.now(); run(input); return performance.now() - t }))
+  const small = make(10000), big = make(40000)
+  run(small)
+  const ratio = best(big) / best(small)
+  assert.ok(ratio < 8, `4x the input took ${ratio.toFixed(1)}x the time`)
+}
+
 // The file with parts replaced (or added) by text.
 function swap(file, parts) {
   const all = unpack(file)
@@ -74,10 +84,9 @@ test('apply puts every edit in place in one pass', () => {
 })
 
 test('a paragraph with many breaks and runs is filled in linear time', () => {
-  const body = '<w:p>' + '<w:r><w:t>a</w:t><w:tab/></w:r>'.repeat(40000) + '</w:p><w:p><w:r><w:t>{{a}}</w:t></w:r></w:p>'
-  within(() => fillDocx(docxBody(body), { a: 'v' }))
-  const slide = '<a:p>' + '<a:r><a:t>x</a:t></a:r><a:br/>'.repeat(40000) + '</a:p>'
-  within(() => fillPptx(pptx([{ shapes: shape('', '{{a}}') + `<p:sp><p:txBody><a:bodyPr/>${slide}</p:txBody></p:sp>` }]), { a: 'v' }))
+  linear(n => docxBody('<w:p>' + '<w:r><w:t>a</w:t><w:tab/></w:r>'.repeat(n) + '</w:p><w:p><w:r><w:t>{{a}}</w:t></w:r></w:p>'), file => fillDocx(file, { a: 'v' }))
+  const slide = n => '<a:p>' + '<a:r><a:t>x</a:t></a:r><a:br/>'.repeat(n) + '</a:p>'
+  linear(n => pptx([{ shapes: shape('', '{{a}}') + `<p:sp><p:txBody><a:bodyPr/>${slide(n)}</p:txBody></p:sp>` }]), file => fillPptx(file, { a: 'v' }))
 })
 
 test('comment ranges that are never closed cost time in proportion to the file', () => {
