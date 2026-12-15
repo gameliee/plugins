@@ -1,0 +1,13 @@
+{
+  "id": "office",
+  "name": "Office",
+  "description": "Read and create local Excel, Word and PowerPoint files, fill Word and PowerPoint templates, and draft quotations from a price list. Originals stay in place.",
+  "category": "work",
+  "author": "OpenAgentd",
+  "homepage": "https://github.com/openagentd/plugins/tree/main/plugins/office",
+  "source": "https://github.com/openagentd/plugins.git",
+  "path": "plugins/office",
+  "rev": "acff8ba17fc1a3e5a8de0422dbacc9a54c87a0cc",
+  "sha256": "5f12424ece7990e02cda202f9f34996226cad3d817278c76d73eddadf1d8f9d0",
+  "min_app": "4.0.0"
+}
