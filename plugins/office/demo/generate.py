@@ -28,9 +28,9 @@ PRICES = [
 REPLY_TEMPLATE = """Dear {{customer}},
 
 Example Lighting Co. is pleased to quote the following, before tax:
-- {{product}} (SKU {{sku}}): {{quantity}} x {{unit_price}} VND = {{amount}} VND
+- {{product}} (SKU {{sku}}): {{quantity}} x {{unit_price}} {{currency}} = {{amount}} {{currency}}
 
-Total before tax: {{total}} VND
+Total before tax: {{total}} {{currency}}
 
 If you need more information, please reply to this email.
 
@@ -135,8 +135,8 @@ def write_docx():
     total.paragraph_format.space_before = Pt(12)
     total.alignment = WD_ALIGN_PARAGRAPH.RIGHT
     run(total, "Total before tax    ", 11)
-    run(total, "{{total}} VND", 16, COPPER, bold=True)
-    run(doc.add_paragraph(), "Currency: VND. Prices exclude value-added tax.", 10)
+    run(total, "{{total}} {{currency}}", 16, COPPER, bold=True)
+    run(doc.add_paragraph(), "Currency: {{currency}}. Prices exclude value-added tax.", 10)
 
     sign = doc.add_paragraph()
     sign.paragraph_format.space_before = Pt(32)

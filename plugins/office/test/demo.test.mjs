@@ -22,7 +22,7 @@ function workspace() {
     },
     exists: path => existsSync(join(root, path)),
   }
-  return { root, run: args => tool.run({ customer: 'Sample Trading Ltd', items, template: 'demo/template.docx', reply_template: 'demo/reply-template.txt', output: 'out/quote.docx', reply: 'out/reply.txt', ...args }, { files }) }
+  return { root, run: args => tool.run({ customer: 'Sample Trading Ltd', items, template: 'demo/template.docx', reply_template: 'demo/reply-template.txt', currency: 'VND', output: 'out/quote.docx', reply: 'out/reply.txt', ...args }, { files }) }
 }
 
 test('the request-file format is gone from the demo', () => {
@@ -53,6 +53,22 @@ for (const prices of ['demo/prices.csv', 'demo/prices.xlsx']) {
     } finally { rmSync(root, { recursive: true }) }
   })
 }
+
+test('the demo names the currency only through {{currency}}', () => {
+  const xml = Buffer.from(unpack(readFileSync(join(demo, 'template.docx'))).get('word/document.xml')).toString()
+  assert.ok(!/VND/.test(xml) && !/VND/.test(readFileSync(join(demo, 'reply-template.txt'), 'utf8')))
+  assert.ok(xml.replace(/<[^>]+>/g, '').includes('{{currency}}'))
+  const { root, run } = workspace()
+  try {
+    run({ prices: 'demo/prices.csv', currency: 'USD' })
+    const out = Buffer.from(unpack(readFileSync(join(root, 'out/quote.docx'))).get('word/document.xml')).toString()
+    const reply = readFileSync(join(root, 'out/reply.txt'), 'utf8')
+    assert.ok(out.includes('7,720,000 USD') && out.includes('Currency: USD') && !out.includes('VND'))
+    assert.ok(reply.includes('12 x 425,000 USD = 5,100,000 USD') && reply.includes('Total before tax: 7,720,000 USD') && !reply.includes('VND'))
+    // The demo templates need a currency.
+    assert.throws(() => run({ prices: 'demo/prices.csv', currency: undefined, output: 'out/b.docx', reply: 'out/b.txt' }), /\{\{currency\}\}, but no currency was given/)
+  } finally { rmSync(root, { recursive: true }) }
+})
 
 test('stops on a formula-priced row and writes nothing', () => {
   const { root, run } = workspace()

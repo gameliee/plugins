@@ -237,7 +237,7 @@ export function makeTools(decodeBase64: (s: string) => Uint8Array, newPause: () 
     },
   }, {
     name: "quotation",
-    description: "Create a local before-tax quotation, in any currency, and a draft reply for one or several exact SKUs. Prices come only from the price list: whole numbers or with up to 2 decimals; a formula, a missing or a duplicate price is refused. Amounts and the total are computed exactly in hundredths: two decimals when any quoted price has cents, none otherwise. Read the customer's email yourself and pass the customer and the items. The Word template's table row with item placeholders is repeated once per item, and every reply line with an item placeholder likewise. The reply is written from reply_template. Optional `currency` gives {{currency}}, `number_format` sets the separators, and `tax_rate` (a percentage) gives {{tax}} and {{total_with_tax}}; {{total}} stays before tax. Does not send email or update remote files. Writes new files only; never replace an existing file by other means.",
+    description: "Create a local before-tax quotation, in any currency, and, when `reply_template` and `reply` are given, a draft reply, for one or several exact SKUs. Prices come only from the price list: whole numbers or with up to 2 decimals; a formula, a missing or a duplicate price is refused. Amounts and the total are computed exactly in hundredths: two decimals when any quoted price has cents, none otherwise. Read the customer's email yourself and pass the customer and the items. The Word template's table row with item placeholders is repeated once per item, and every reply line with an item placeholder likewise. The reply is written from reply_template; give reply_template and reply together or neither, and without them only the Word document is written and the result is {output}. Optional `currency` gives {{currency}}, `number_format` sets the separators, and `tax_rate` (a percentage) gives {{tax}} and {{total_with_tax}}; {{total}} stays before tax. Does not send email or update remote files. Writes new files only; never replace an existing file by other means.",
     input: input({
       customer: { type: "string", minLength: 1, maxLength: 120, description: "Customer name on one line, 1 to 120 characters." },
       items: {
@@ -260,16 +260,17 @@ export function makeTools(decodeBase64: (s: string) => Uint8Array, newPause: () 
       tax_rate: { type: "number", minimum: 0, maximum: 100, description: "Optional tax as a percentage from 0 to 100 with up to 2 decimals, such as 10 or 8. Gives {{tax}} (the total times the rate, rounded half up to the decimals shown) and {{total_with_tax}}; {{total}} stays before tax. Without it, a template that uses {{tax}} or {{total_with_tax}} is refused." },
       sheet: priceSheet, output,
       template: text("Workspace path to the original .docx template. It must include {{customer}} and {{total}} outside the item row and may use {{item_count}}, {{currency}}, {{tax}} and {{total_with_tax}} (the last three only when the matching option is given). Item placeholders {{sku}}, {{product}}, {{quantity}}, {{unit_price}} and {{amount}} go in one table row, which is repeated for each item."),
-      reply_template: text("Workspace path to a UTF-8 .txt reply letter with {{customer}} and {{total}} and, optionally, {{item_count}}, {{currency}}, {{tax}} and {{total_with_tax}}. A line with item placeholders ({{sku}}, {{product}}, {{quantity}}, {{unit_price}}, {{amount}}) is repeated for each item."),
-      reply: text("New .txt path for the draft reply in this workspace."),
-    }, ["customer", "items", "prices", "template", "reply_template", "output", "reply"]),
+      reply_template: text("Optional, together with `reply`. Workspace path to a UTF-8 .txt reply letter with {{customer}} and {{total}} and, optionally, {{item_count}}, {{currency}}, {{tax}} and {{total_with_tax}}. A line with item placeholders ({{sku}}, {{product}}, {{quantity}}, {{unit_price}}, {{amount}}) is repeated for each item."),
+      reply: text("Optional, together with `reply_template`. New .txt path for the draft reply in this workspace."),
+    }, ["customer", "items", "prices", "template", "output"]),
     run({ customer, items, prices, sku_column, product_column, price_column, currency, number_format, tax_rate, sheet, template, reply_template, output, reply }, { files }) {
+      if ((reply_template == null) !== (reply == null)) throw new Error("Give reply_template and reply together, or neither.");
       const saveDocument = newFile(files, output, "docx");
-      const saveReply = newFile(files, reply, "txt");
+      const saveReply = reply == null ? null : newFile(files, reply, "txt");
       const result = quote(
         customer, items,
         table(files, prices, { sheet, requireSheet: true }),
-        decode(read(files, reply_template, "txt")),
+        reply_template == null ? undefined : decode(read(files, reply_template, "txt")),
         { sku: sku_column, product: product_column, price: price_column },
         { currency, numberFormat: number_format, taxRate: tax_rate },
       );
@@ -277,8 +278,9 @@ export function makeTools(decodeBase64: (s: string) => Uint8Array, newPause: () 
       const names = docxFields(word, ITEM_FIELDS);
       checkOptional([...names.fields, ...(names.item_fields ?? [])], result.fields, "The template");
       const document = saveDocument(fillDocx(word, result.fields, { required: ["customer", "total"], items: result.items }));
+      if (!saveReply) return JSON.stringify({ output: document });
       try {
-        return JSON.stringify({ output: document, reply: saveReply(result.reply) });
+        return JSON.stringify({ output: document, reply: saveReply(result.reply!) });
       } catch (error) {
         throw new Error(`Saved ${document}, but could not save the draft reply: ${String(error)}`);
       }

@@ -108,9 +108,9 @@ function fillReply(template: string, fields: Fields, items: Fields[]) {
 }
 
 export type Columns = { sku?: string, product?: string, price?: string }
-export type Quote = { fields: Fields, items: Fields[], reply: string }
+export type Quote = { fields: Fields, items: Fields[], reply?: string }
 
-export function quote(customerName: unknown, requested: unknown, rows: Cell[][], replyTemplate: string, columns: Columns = {}, options: Options = {}): Quote {
+export function quote(customerName: unknown, requested: unknown, rows: Cell[][], replyTemplate: string | undefined, columns: Columns = {}, options: Options = {}): Quote {
   const { customer, items: wanted } = checkRequest(customerName, requested)
   const { code, format, rate } = checkOptions(options)
   const [header, ...priced] = rows
@@ -185,5 +185,5 @@ export function quote(customerName: unknown, requested: unknown, rows: Cell[][],
     fields.tax = amount(tax, decimals, format)
     fields.total_with_tax = amount(withTax, decimals, format)
   }
-  return { fields, items, reply: fillReply(replyTemplate, fields, items) }
+  return { fields, items, ...(replyTemplate !== undefined && { reply: fillReply(replyTemplate, fields, items) }) }
 }

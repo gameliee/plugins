@@ -155,8 +155,10 @@ say which file holds the result, and leave the original unchanged.
   type a price or an amount: they come only from the price list, through this
   tool. Do not edit the template or call `fill_docx` to get around a refusal.
   Also give the full approved price list as `prices`, a DOCX `template`, and
-  `reply_template`, a TXT letter. Set `output` to a new DOCX and `reply` to a new
-  TXT file. In the DOCX template, `{{customer}}` and `{{total}}` go outside the
+  `output`, a new DOCX. For a draft reply email also give `reply_template`, a
+  TXT letter, and `reply`, a new TXT file, always both together. Without them
+  only the DOCX is written (the result is `{output}`), which is what to do when
+  the user has no reply letter; you cannot create a .txt yourself. In the DOCX template, `{{customer}}` and `{{total}}` go outside the
   items and `{{item_count}}` is optional; `{{sku}}`, `{{product}}`,
   `{{quantity}}`, `{{unit_price}}` and `{{amount}}` go in one table row, which is
   repeated for each item. These names are lowercase; `{{ total }}` counts as
@@ -171,7 +173,8 @@ say which file holds the result, and leave the original unchanged.
   `10`) only when the user gives the rate: it fills `{{tax}}` and
   `{{total_with_tax}}`, and `{{total}}` stays before tax. Never choose a
   currency or a tax rate yourself; a template that uses a field whose option
-  you did not pass is refused.
+  you did not pass is refused: when a template uses `{{currency}}` (the demo
+  ones do), ask the user for the currency.
   When the price list has more than one visible worksheet (see `sheets` from
   `read_rows`; ignore hidden and chart sheets), pass the one to use as `sheet`.
   If exactly one visible worksheet is clearly the approved or current price

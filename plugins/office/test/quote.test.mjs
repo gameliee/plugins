@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { quote } from '../dev.openagentd/_quote.ts'
 
-const template = readFileSync(new URL('../demo/reply-template.txt', import.meta.url), 'utf8')
+// The demo letter with its currency filled in as VND, so these tests read as before.
+const template = readFileSync(new URL('../demo/reply-template.txt', import.meta.url), 'utf8').replaceAll('{{currency}}', 'VND')
 const header = ['sku', 'product', 'price_vnd']
 const item = ['DEN-01', 'Bamboo desk lamp', 425000]
 const lamp = { sku: 'DEN-01', quantity: 12 }
@@ -174,6 +175,14 @@ test('reply template: refuses unknown, malformed, missing-required or oversized 
 })
 
 const price = (value, quantity = 1) => quote(customer, [{ sku: 'A', quantity }], [header, ['A', 'Lamp', value]], '{{customer}} {{total}}')
+
+test('without a reply template there is no reply', () => {
+  const result = quote(customer, [lamp], [header, item], undefined)
+  assert.equal(result.reply, undefined)
+  assert.deepEqual(result.fields, { customer, total: '5,100,000', item_count: '1' })
+  assert.equal(result.items.length, 1)
+  assert.throws(() => quote(customer, [lamp], [header, ['DEN-01', 'Lamp', '=1']], undefined), /price/)
+})
 
 test('prices with cents: amounts and the total are exact and show two decimals', () => {
   const one = price(12.5, 3)

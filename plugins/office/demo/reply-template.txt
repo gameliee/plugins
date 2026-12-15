@@ -1,9 +1,9 @@
 Dear {{customer}},
 
 Example Lighting Co. is pleased to quote the following, before tax:
-- {{product}} (SKU {{sku}}): {{quantity}} x {{unit_price}} VND = {{amount}} VND
+- {{product}} (SKU {{sku}}): {{quantity}} x {{unit_price}} {{currency}} = {{amount}} {{currency}}
 
-Total before tax: {{total}} VND
+Total before tax: {{total}} {{currency}}
 
 If you need more information, please reply to this email.
 

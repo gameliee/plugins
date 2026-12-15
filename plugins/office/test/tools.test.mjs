@@ -112,13 +112,32 @@ test("returns selected CSV rows and writes literal text and numeric XLSX cells",
 test("quotation takes the customer and a list of items, not a request file", () => {
   const quotation = makeTools(() => assert.fail()).find(t => t.name === "quotation");
   const { properties, required } = quotation.input;
-  assert.deepEqual([...required].sort(), ["customer", "items", "output", "prices", "reply", "reply_template", "template"]);
+  assert.deepEqual([...required].sort(), ["customer", "items", "output", "prices", "template"]);
   assert.ok(!("request" in properties));
   assert.deepEqual([properties.customer.type, properties.customer.minLength, properties.customer.maxLength], ["string", 1, 120]);
   assert.deepEqual([properties.items.type, properties.items.minItems, properties.items.maxItems], ["array", 1, 50]);
   assert.deepEqual(properties.items.items.required, ["sku", "quantity"]);
   assert.equal(properties.items.items.properties.quantity.minimum, 1);
   assert.match(quotation.description, /several/);
+});
+
+test("quotation without reply_template and reply writes only the document and returns {output}", () => {
+  const { call, data } = workspace(quotationFiles(workbook([{ name: "Prices", rows: prices }])));
+  const { reply_template, reply, ...args } = quotationArgs;
+  const properties = makeTools(() => assert.fail()).find(t => t.name === "quotation").input.properties;
+  assert.ok(properties.reply_template && properties.reply);
+  assert.deepEqual(JSON.parse(call("quotation", args)), { output: "o.docx" });
+  assert.deepEqual([...data.keys()].sort(), ["letter.txt", "o.docx", "prices.xlsx", "t.docx"]);
+  assert.match(decode(unpack(data.get("o.docx")).get("word/document.xml")), /Sample Trading Ltd 12,000/);
+});
+
+test("quotation refuses reply_template without reply and reply without reply_template, before any file is read", () => {
+  const { call, data } = workspace({});
+  const { reply_template, reply, ...args } = quotationArgs;
+  for (const [given, pattern] of [[{ reply_template }, /reply_template and reply/], [{ reply }, /reply_template and reply/]]) {
+    assert.throws(() => call("quotation", { ...args, ...given }), pattern);
+  }
+  assert.equal(data.size, 0);
 });
 
 test("quotation checks the reply template's path and size, and its items before reading files", () => {
@@ -134,7 +153,7 @@ test("quotation checks the reply template's path and size, and its items before 
 });
 
 const quotationFiles = (prices, template = docx("{{customer}} {{total}}")) => ({
-  "letter.txt": readFileSync(new URL("../demo/reply-template.txt", import.meta.url)),
+  "letter.txt": readFileSync(new URL("../demo/reply-template.txt", import.meta.url), "utf8").replaceAll("{{currency}}", "VND"),
   "prices.xlsx": prices, "t.docx": template,
 });
 const quotationArgs = { customer: "Sample Trading Ltd", items: [{ sku: "DEN-01", quantity: 12 }], prices: "prices.xlsx", template: "t.docx", reply_template: "letter.txt", output: "o.docx", reply: "r.txt" };
@@ -279,7 +298,7 @@ test("docx_fields lists a template's placeholders without writing anything", () 
   const tool = makeTools(() => assert.fail()).find(t => t.name === "docx_fields");
   assert.deepEqual([tool.input.required, Object.keys(tool.input.properties)], [["path"], ["path"]]);
   assert.deepEqual(JSON.parse(call("docx_fields", { path: "t.docx" })),
-    { fields: ["customer", "total"], item_fields: ["sku", "product", "quantity", "unit_price", "amount"], row_fields: [["sku", "product", "quantity", "unit_price", "amount"]] });
+    { fields: ["customer", "total", "currency"], item_fields: ["sku", "product", "quantity", "unit_price", "amount"], row_fields: [["sku", "product", "quantity", "unit_price", "amount"]] });
   assert.deepEqual(JSON.parse(call("docx_fields", { path: "plain.docx" })), { fields: ["contact_name"] });
   assert.deepEqual([...data.keys()], ["t.docx", "plain.docx"]);
   assert.throws(() => call("docx_fields", { path: "../t.docx" }), /workspace/);

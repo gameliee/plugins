@@ -16,7 +16,7 @@ workspace. The plugin never sends email and never writes to any remote service.
 | `fill_pptx` | Takes a `.pptx` `template`, a new `.pptx` `output` and `values` (name to text or number), replaces the `{{name}}` placeholders in slide text, table cells, group shapes and speaker notes, and saves a new file; an existing `output` is refused. The same names, values and refusals as `fill_docx` (see Placeholder names below): every placeholder needs a value and every value a placeholder, and the message names the ones that do not match. A placeholder split across runs still works and takes the formatting of the run where it starts; a `\n` in a value becomes a line break (`a:br`) with that formatting. Slide layouts and masters are left as they are, and every other part is copied unchanged. A placeholder in a place the tool does not fill (alt text, a link address, a chart, a date field) is refused, as is a signed deck. Rows are not repeated. `read_pptx` shows where the fields are. |
 | `read_docx` | Read-only. Returns the text and charts of a `.docx` as `parts` of `{part, text, charts?}`: the body, then each header and footer (empty ones left out). One line per paragraph, a line break as `\n`, a tab as `\t`, each table row as one line with its cells joined by ` | `, and `{{placeholders}}` as written even when Word split them across runs. `text` is the document with every tracked change accepted. A part that shows charts also has `charts`, in document order: each `{title?, series: [{name?, categories, values}]}`, read from the values cached in the chart part (what Word shows; the embedded workbook is never opened), with the same rules as `read_pptx`: `categories` are strings, `values` are numbers or `null`, and a chart part that is missing or damaged is left out. A chart in a deleted run or in a fallback copy is not read. A part that has tracked changes also has `changes`, in document order: `{kind: "inserted" | "deleted", text, author?, date?, paragraph}`, one per `w:ins` or `w:del` element (a move is a deletion and an insertion; formatting changes are not listed), with `paragraph` the line of `text` it sits in (the row, in a table). A part whose text is all deleted is still listed, with empty `text`. When `word/comments.xml` has comments the result has `comments`: `{author?, date?, text, on?}` in document order, with `on` the body text between the comment's range markers (cut at 500 characters); replies are separate comments. The agent is told to report pending changes and comments to the user. No formatting, pictures or footnotes. Text, chart data, changes and comments together are cut at 200,000 characters, with `"truncated": true` (kept in that order: the text, then the charts, then the changes, then the comments; the first chart, change or comment that does not fit and all after it are left out). Use it to review a draft, to pull numbers out of a report, to see where a template's fields sit and to check a filled file. |
 | `docx_fields` | Read-only. Takes the template `path` and lists the `{{placeholders}}` of a `.docx` template, so the agent knows which values to ask for: `fields` (outside the item row) and, when a table row holds item placeholders, `item_fields`. `row_fields` lists, for each table row that holds placeholders, the names in that row (left out when no row does), so you can see which row could repeat. Names appear once, in the order first seen in the body, then headers and footers. It refuses the same broken templates `fill_docx` refuses. |
-| `quotation` | Takes a customer name and 1 to 50 items (SKU and quantity), finds each exact SKU in a price list, fills a `.docx` template with one table row per item and writes a draft reply (`.txt`) from a reply template (`.txt`). |
+| `quotation` | Takes a customer name and 1 to 50 items (SKU and quantity), finds each exact SKU in a price list, fills a `.docx` template with one table row per item and, when a reply template (`.txt`) and a `reply` path are given together, writes a draft reply (`.txt`) from it. Without them only the document is written and the result is `{output}`. |
 
 `read_rows` reads the first visible worksheet unless you name a `sheet`. Chart
 sheets are never chosen by default, and naming one says it is a chart, not a
@@ -54,19 +54,20 @@ root.
 Files in `demo/`:
 
 - `prices.xlsx` (sheet `Prices`) and `prices.csv`: the price list (`sku`, `product`, `price_vnd`) for the fictional Example Lighting Co. They hold the same prices, except that `prices.xlsx` has an extra row, `DEN-03`, whose price is a formula. `prices.csv` does not have it. A quotation that includes `DEN-03` is refused.
-- `template.docx`: the quotation template. Its table has a heading row and one item row with `{{sku}}`, `{{product}}`, `{{quantity}}`, `{{unit_price}}` and `{{amount}}`. `{{customer}}` and `{{total}}` are outside the table.
-- `reply-template.txt`: the reply letter. The line that starts with `- {{product}}` is repeated for each item.
+- `template.docx`: the quotation template. Its table has a heading row and one item row with `{{sku}}`, `{{product}}`, `{{quantity}}`, `{{unit_price}}` and `{{amount}}`. `{{customer}}` and `{{total}}` are outside the table, and `{{currency}}` names the currency.
+- `reply-template.txt`: the reply letter. The line that starts with `- {{product}}` is repeated for each item, and `{{currency}}` names the currency.
 - `generate.py`: regenerates the files above.
 
 Copy the files you need into a workspace and ask the agent, for example:
 
 > Sample Trading Ltd asks for 12 of DEN-01, 5 of DEN-02 and 1 of DEN-010.
-> Make a quotation using prices.xlsx and template.docx, and write the reply from
-> reply-template.txt. Save the quotation as quotation.docx and the reply as
-> reply.txt.
+> The prices are in VND. Make a quotation using prices.xlsx and template.docx,
+> and write the reply from reply-template.txt. Save the quotation as
+> quotation.docx and the reply as reply.txt.
 
 The agent reads the customer's email itself, then calls `quotation` with the
-customer name, the items and those paths. If the email is unclear about a SKU or
+customer name, the items, those paths and the currency (`VND`; the demo
+templates use `{{currency}}`, so a quotation without a `currency` is refused). If the email is unclear about a SKU or
 a quantity, it asks you instead of guessing. You get `quotation.docx` and
 `reply.txt`. Open both and check the customer, SKUs, quantities and the amounts
 before tax. Nothing is sent. Prices are only ever read from the price list.
@@ -155,6 +156,10 @@ one visible worksheet need no `sheet`.
   positive whole number. The same SKU may not appear twice ("DEN-01 is listed
   twice; combine the quantities."). The quotation lists the items in the order
   given.
+- `reply_template` and `reply` (optional, together): the path of a `.txt` reply
+  letter and the path of the new draft reply. Giving one without the other is
+  refused. Without them, only the Word document is written and the result is
+  `{"output": ...}`.
 - `currency` (optional): text of 1 to 10 characters, such as `VND`, `USD` or
   `€`. It is the placeholder `{{currency}}` in both templates, which need not
   use it.
@@ -190,7 +195,7 @@ A `{{customer}}` or other non-item placeholder inside the item row gets its one
 value in every copy. `fill_docx` is stricter: every field you give it must
 appear in the template, and it repeats a row only for `rows`.
 
-The reply template is plain text. `{{name}}` is replaced by a field. A line
+The reply template (optional) is plain text. `{{name}}` is replaced by a field. A line
 with an item placeholder is repeated once per item. The template must include
 `{{customer}}` and `{{total}}` on lines without item placeholders. It is refused
 if it names an unknown field, has a stray, unclosed or invalid `{{ }}`, or is over
