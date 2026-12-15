@@ -44,8 +44,11 @@ say which file holds the result, and leave the original unchanged.
 - `summarize_rows`: for totals, counts or per-group sums over a sheet, prefer it to reading every row: it reads
   the whole file (no 5,000-row limit) and returns only the results. First read the headings with `read_rows`
   (`count: 1` or a few rows; for a file with title rows, set `header_row`), then name columns by their exact
-  heading. Check `skipped` in the result: it counts non-empty cells that were not added (text, dates, `1,250`,
+  heading. Check `skipped` in the result: it counts non-empty cells that were not added (text, dates in a sum, `1,250`,
   a formula with no stored result); tell the user if it is not 0 and do not present the total as complete.
+  `min` and `max` also give the earliest and latest date of a column of dates (as `YYYY-MM-DD` text) when every
+  non-empty cell is a date. To check for duplicate IDs, compare `count` with `count_distinct` of the ID column (exact:
+  case and spaces matter; refused past 100,000 distinct values, so narrow with `where`).
   Say which `where` conditions, columns and sheet you used.
 - `write_xlsx`: create a new workbook at `output` (there is no `path`) from 1 to 20
   `sheets`, each `{name, rows, formats?}`. The tool styles the heading row (frozen, with filter buttons), thousands

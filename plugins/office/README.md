@@ -232,14 +232,31 @@ limit still applies) and returns only the results. `header_row` (default 1) is
 the row with the headings, and the data starts on the next row. `where` has up
 to 10 conditions that must all hold (`=`, `<>`, `>`, `>=`, `<`, `<=`,
 `contains`, `empty`, `not_empty`), `group_by` up to 3 headings and `values` 1
-to 10 of `count`, `sum`, `average`, `min` and `max`. Text compares ignoring
+to 10 of `count`, `count_distinct`, `sum`, `average`, `min` and `max`. Text compares ignoring
 case, composed as NFC; numbers compare as numbers; dates compare as the
 `YYYY-MM-DD` text `read_rows` returns. A heading is matched exactly after
 trimming; an unknown or repeated heading is refused with the list of headings.
 
+`count_distinct` (with a `column`) is the number of distinct non-empty values of
+that column in each group, compared as read: text exactly (so `A1` and `a1`, or
+a trailing space, are different values), numbers by value, and the number `7`
+differs from the text `"7"`. Compare `count` with `count_distinct` of an ID column
+to find duplicates, with no need to group by the ID. It remembers each distinct
+value, so it is refused past 100,000 distinct values in one call (across all
+groups and all `count_distinct` values) instead of giving a wrong number; narrow
+the rows with `where`.
+
+`min` and `max` work on dates too. When every non-empty cell of the column (in
+the matched rows) is a date, a real Excel date cell or text in exactly the form
+`YYYY-MM-DD` or `YYYY-MM-DDThh:mm:ss`, they return the earliest and latest as
+that text and nothing is skipped. When the column mixes dates with numbers or
+other text, they read the numbers only and the dates are skipped, as before.
+`sum` and `average` always skip dates.
+
 Results are numbers as read. A number cell, text that is a plain number (`1250`,
 `-3.5`, as in any CSV) and a formula cell with a stored numeric result are
-added. Any other cell that is not empty, such as words, a date, `1,250` or a
+added. Any other cell that is not empty, such as words, a date (for `sum`, `average`, and
+`min` or `max` of a mixed column), `1,250` or a
 formula with no stored result, is not added, and `skipped` says how many there
 were for each value, so a total is never silently short. Whole numbers add
 exactly; decimals are summed without drift and shown to 15 digits. Groups come in

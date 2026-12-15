@@ -148,6 +148,10 @@ test('a formula with no stored result is not added and is counted in skipped', a
   const result = await call({ path: 'f.xlsx', values: [{ column: 'v', op: 'sum' }, { op: 'count' }] })
   assert.deepEqual(result.groups[0].values, [3, 3])
   assert.deepEqual(result.skipped, [1, 0])
+  // count_distinct has no value to compare there either: it is skipped, not counted as a new value.
+  const distinct = await call({ path: 'f.xlsx', values: [{ column: 'v', op: 'count_distinct' }] })
+  assert.deepEqual(distinct.groups[0].values, [2])
+  assert.deepEqual(distinct.skipped, [1])
 })
 
 test('refuses an unknown or repeated heading, listing the headings, and bad arguments', async () => {
@@ -159,7 +163,7 @@ test('refuses an unknown or repeated heading, listing the headings, and bad argu
   const bad = [
     [{ values: [] }, /1 to 10/],
     [{ values: Array(11).fill({ op: 'count' }) }, /1 to 10/],
-    [{ values: [{ op: 'median', column: 'b' }] }, /count, sum, average, min or max/],
+    [{ values: [{ op: 'median', column: 'b' }] }, /count, count_distinct, sum, average, min or max/],
     [{ values: [{ op: 'sum' }] }, /needs a column/],
     [{ values: [{ op: 'count' }], group_by: ['a', 'b', 'c', 'c'] }, /0 to 3/],
     [{ values: [{ op: 'count' }], where: Array(11).fill({ column: 'b', op: 'empty' }) }, /0 to 10/],
@@ -236,4 +240,109 @@ test('a 12,000-row workbook is summarised in slices, with turns for the runtime'
   assert.ok(counter.pauses >= 5, `only ${counter.pauses} pauses`)
   const all = await call({ path: 'big.xlsx', values: [{ op: 'count' }, { column: 'price', op: 'max' }] })
   assert.equal(all.groups[0].values[0], 12000)
+  // Counting distinct IDs, dates and a free-text column over every row stays fast.
+  const start = performance.now()
+  const distinct = await call({ path: 'big.xlsx', group_by: ['region'], values: [{ column: 'id', op: 'count' }, { column: 'id', op: 'count_distinct' }, { column: 'note', op: 'count_distinct' }, { column: 'day', op: 'max' }] })
+  const ms = performance.now() - start
+  assert.deepEqual(distinct.groups.map(g => g.values.slice(0, 2)), regions.map(() => [2400, 2400]))
+  assert.equal(distinct.groups[0].values[2], 2400)
+  assert.equal(distinct.groups[0].values[3] > '2026', true)
+  assert.ok(ms < 1000, `took ${Math.round(ms)} ms`)
+})
+
+const orders = [
+  'id,region,day,qty,note',
+  'A1,North,2026-01-03,2,x',
+  'A2,North,2026-01-20T09:30:00,1,x',
+  'A1,South,2025-12-31,5,x',
+  'a1,South,2026-02-01,,x',
+  ',South,,4,',
+  '7,North,2026-01-04,3,x',
+].join('\n')
+
+test('min and max of a column of dates are the earliest and latest as text, and nothing is skipped', async () => {
+  const { call } = setup({ 'o.csv': orders, 'n.csv': 'v\n3\n1\n2\n' })
+  const all = await call({ path: 'o.csv', values: [{ column: 'day', op: 'min' }, { column: 'day', op: 'max' }, { column: 'day', op: 'count' }] })
+  assert.deepEqual(all.groups[0].values, ['2025-12-31', '2026-02-01', 5])
+  assert.equal('skipped' in all, false)
+  // A date with a time sorts after the same day without one, and per group.
+  const grouped = await call({ path: 'o.csv', group_by: ['region'], values: [{ column: 'day', op: 'max' }] })
+  assert.deepEqual(grouped.groups, [{ key: ['North'], values: ['2026-01-20T09:30:00'] }, { key: ['South'], values: ['2026-02-01'] }])
+  // Numbers keep working, and a group with no dates and no numbers is null.
+  assert.deepEqual((await call({ path: 'n.csv', values: [{ column: 'v', op: 'min' }, { column: 'v', op: 'max' }] })).groups[0].values, [1, 3])
+  const none = await call({ path: 'o.csv', where: [{ column: 'region', op: '=', value: 'East' }], values: [{ column: 'day', op: 'min' }] })
+  assert.deepEqual(none.groups, [{ key: [], values: [null] }])
+})
+
+test('min and max of real Excel date cells give YYYY-MM-DD, or with the time when there is one', async () => {
+  const bytes = writeXlsx([{ name: 'D', rows: [['day', 'qty'], ['2026-03-05', 1], ['2026-01-09', 2], ['2026-02-11', 3]], formats: ['date'] }])
+  const { call } = setup({ 'd.xlsx': bytes })
+  const result = await call({ path: 'd.xlsx', values: [{ column: 'day', op: 'min' }, { column: 'day', op: 'max' }] })
+  assert.deepEqual(result.groups[0].values, ['2026-01-09', '2026-03-05'])
+  assert.equal('skipped' in result, false)
+})
+
+test('min and max compare dates only when every non-empty cell of the column is a date; sum and average skip dates', async () => {
+  const mixed = 'v\n2026-01-03\n5\n2026-01-01\n2\n\n'
+  const words = 'v\n2026-01-03\nsoon\n2026-01-01\n'
+  const badDates = 'v\n2026-01-03\n2026-13-01\n03/01/2026\n2026-1-3\n'
+  const { call } = setup({ 'm.csv': mixed, 'w.csv': words, 'b.csv': badDates, 'o.csv': orders })
+  // Numbers and dates: the numbers decide and the dates are skipped, as before.
+  const m = await call({ path: 'm.csv', values: [{ column: 'v', op: 'min' }, { column: 'v', op: 'max' }, { column: 'v', op: 'sum' }] })
+  assert.deepEqual(m.groups[0].values, [2, 5, 7])
+  assert.deepEqual(m.skipped, [2, 2, 2])
+  // Dates and words: not all dates, so the dates are skipped and nothing is left.
+  const w = await call({ path: 'w.csv', values: [{ column: 'v', op: 'min' }] })
+  assert.deepEqual(w.groups[0].values, [null])
+  assert.deepEqual(w.skipped, [3])
+  // Only exact ISO form is a date: no month 13, no 03/01/2026, no 2026-1-3.
+  const b = await call({ path: 'b.csv', values: [{ column: 'v', op: 'max' }] })
+  assert.deepEqual(b.groups[0].values, [null])
+  assert.deepEqual(b.skipped, [4])
+  // sum and average of a date column stay skipped.
+  const s = await call({ path: 'o.csv', values: [{ column: 'day', op: 'sum' }, { column: 'day', op: 'average' }] })
+  assert.deepEqual(s.groups[0].values, [0, null])
+  assert.deepEqual(s.skipped, [5, 5])
+  // The rule covers the matched rows: a where that leaves only dates makes it a date column.
+  const only = await call({ path: 'm.csv', where: [{ column: 'v', op: 'contains', value: '-' }], values: [{ column: 'v', op: 'min' }] })
+  assert.deepEqual(only.groups[0].values, ['2026-01-01'])
+})
+
+test('count_distinct counts distinct non-empty values per group: text exact, numbers by value', async () => {
+  const { call } = setup({ 'o.csv': orders })
+  const all = await call({ path: 'o.csv', values: [{ op: 'count' }, { column: 'id', op: 'count' }, { column: 'id', op: 'count_distinct' }, { column: 'note', op: 'count_distinct' }, { column: 'qty', op: 'count_distinct' }] })
+  // A1 twice; "a1" is another value (case matters); "7" is text in a CSV; the empty id is not counted.
+  assert.deepEqual(all.groups[0].values, [6, 5, 4, 1, 5])
+  assert.equal('skipped' in all, false)
+  const grouped = await call({ path: 'o.csv', group_by: ['region'], values: [{ column: 'id', op: 'count_distinct' }] })
+  assert.deepEqual(grouped.groups, [{ key: ['North'], values: [3] }, { key: ['South'], values: [2] }])
+  const none = await call({ path: 'o.csv', where: [{ column: 'region', op: '=', value: 'East' }], values: [{ column: 'id', op: 'count_distinct' }] })
+  assert.deepEqual(none.groups, [{ key: [], values: [0] }])
+})
+
+test('count_distinct in a workbook: numbers by value, a number and the same text are different, formulas by result', async () => {
+  const bytes = writeXlsx([{ name: 'S', rows: [['id', 'f'], [1001, { formula: 'A2*1' }], [1001, { formula: 'A3*1' }], ['1001', { formula: 'A4*2' }], [1002, { formula: 'A5*0' }], [1.5, { formula: 'A6*0' }]] }])
+  const { call } = setup({ 's.xlsx': bytes })
+  const result = await call({ path: 's.xlsx', values: [{ column: 'id', op: 'count_distinct' }, { column: 'id', op: 'count' }] })
+  assert.deepEqual(result.groups[0].values, [4, 5])
+})
+
+test('count_distinct needs a column and is accepted in the schema and the message', async () => {
+  const { call, tool } = setup({ 'o.csv': orders })
+  assert.ok(tool.input.properties.values.items.properties.op.enum.includes('count_distinct'))
+  assert.match(tool.description, /count_distinct/)
+  assert.match(tool.description, /case/i)
+  await assert.rejects(call({ path: 'o.csv', values: [{ op: 'count_distinct' }] }), /needs a column/)
+  await assert.rejects(call({ path: 'o.csv', values: [{ op: 'median', column: 'id' }] }), /count, count_distinct, sum, average, min or max/)
+})
+
+test('count_distinct refuses, rather than give a wrong number, past 100,000 distinct values', async () => {
+  const lines = ['id,g']
+  for (let i = 0; i < 100001; i++) lines.push(`id${i},${i % 7}`)
+  const { call } = setup({ 'u.csv': lines.join('\n') })
+  await assert.rejects(call({ path: 'u.csv', group_by: ['g'], values: [{ column: 'id', op: 'count_distinct' }] }), /more than 100,000 distinct values/)
+  // Exactly at the cap is fine, and repeats do not count against it.
+  lines.pop(); lines.push('id0,0')
+  const ok = await setup({ 'u.csv': lines.join('\n') }).call({ path: 'u.csv', values: [{ column: 'id', op: 'count_distinct' }] })
+  assert.equal(ok.groups[0].values[0], 100000)
 })

@@ -5,8 +5,9 @@ import { readRowsSteps, type Cell } from './_sheet.ts'
 // Totals, counts and groups over every row of a sheet, read as a stream so that no row is kept.
 
 export const CONDITION_OPS = ['=', '<>', '>', '>=', '<', '<=', 'contains', 'empty', 'not_empty']
-export const VALUE_OPS = ['count', 'sum', 'average', 'min', 'max']
+export const VALUE_OPS = ['count', 'count_distinct', 'sum', 'average', 'min', 'max']
 const maxGroups = 5000
+const maxDistinct = 100_000
 const maxRow = 1_048_576
 
 export type Condition = { column: string, op: string, value?: string | number }
@@ -14,7 +15,7 @@ export type Measure = { column?: string, op: string }
 export type SummarySpec = { headerRow?: number, where?: Condition[], groupBy?: string[], values: Measure[] }
 export type Summary = {
   header_row: number, rows_read: number, rows_matched: number,
-  groups: { key: (string | number | boolean | null)[], values: (number | null)[] }[],
+  groups: { key: (string | number | boolean | null)[], values: (number | string | null)[] }[],
   skipped?: number[], truncated?: true,
 }
 
@@ -31,6 +32,10 @@ function numeric(value: Plain): number | undefined {
   const n = typeof value === 'number' ? value : typeof value === 'string' && plainNumber.test(value.trim()) ? Number(value) : undefined
   return n !== undefined && Math.abs(n) < 1e15 ? n : undefined
 }
+
+// A date as read_rows returns it: YYYY-MM-DD, or YYYY-MM-DDThh:mm:ss. Such text orders correctly as text.
+const isoDate = /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])(?:T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d)?$/
+const isDate = (value: Plain): value is string => typeof value === 'string' && isoDate.test(value)
 
 // How a cell compares with the wanted value: negative, 0 or positive, or undefined when they cannot be compared.
 // Numbers compare as numbers when either side is a number cell or value, and, for < > <= >=, when both are plain
@@ -77,15 +82,18 @@ export function checkSummary(spec: SummarySpec): void {
   })
   list('group_by', spec.groupBy, 0, 3).forEach((column, i) => name(column, `group_by ${i + 1}`))
   list('values', spec.values, 1, 10).forEach((item: Measure, i) => {
-    if (!VALUE_OPS.includes(item?.op)) throw Error(`values ${i + 1}: op must be count, sum, average, min or max.`)
+    if (!VALUE_OPS.includes(item?.op)) throw Error(`values ${i + 1}: op must be count, count_distinct, sum, average, min or max.`)
     if (item.column !== undefined) name(item.column, `values ${i + 1}`)
     else if (item.op !== 'count') throw Error(`values ${i + 1}: op ${item.op} needs a column.`)
   })
 }
 
 // The Neumaier sum keeps the error of each addition, so whole numbers add exactly and decimals without drift.
-type Total = { n: number, sum: number, error: number, min: number, max: number }
-const total = () => ({ n: 0, sum: 0, error: 0, min: Infinity, max: -Infinity })
+type Total = { n: number, sum: number, error: number, min: number, max: number, first?: string, last?: string, seen?: Set<Plain> }
+const total = (): Total => ({ n: 0, sum: 0, error: 0, min: Infinity, max: -Infinity })
+// What a measure met over all matched rows: numbers, dates and other non-empty cells. min and max compare dates
+// only when there are no numbers and no other cells.
+type Kinds = { numbers: number, dates: number, other: number }
 // A result shown to the 15 significant digits that Excel keeps, so that 0.1 + 0.2 is 0.3.
 const tidy = (value: number) => Number.isInteger(value) ? value : Number(value.toPrecision(15))
 
@@ -97,7 +105,8 @@ export function* summarizeSteps(bytes: Uint8Array, format: 'xlsx' | 'csv', spec:
   let headings: string[] | undefined
   let tests: ((row: Cell[]) => boolean)[] = [], keys: number[] = [], columns: (number | undefined)[] = []
   let rowsRead = 0, rowsMatched = 0, truncated = false
-  const skipped: number[] = measures.map(() => 0)
+  const kinds: Kinds[] = measures.map(() => ({ numbers: 0, dates: 0, other: 0 }))
+  let distinct = 0
   const groups = new Map<string, { key: (string | number | boolean | null)[], totals: Total[] }>()
   const group = (key: Summary['groups'][number]['key']) => ({ key, totals: measures.map(total) })
   if (!groupBy.length) groups.set('', group([]))
@@ -144,8 +153,25 @@ export function* summarizeSteps(bytes: Uint8Array, format: 'xlsx' | 'csv', spec:
       const cell = plain(row[index])
       if (blank(cell)) return
       if (op === 'count') { t.n++; return }
-      const x = numeric(cell)
-      if (x === undefined) { skipped[k]++; return }
+      if (op === 'count_distinct') {
+        if (cell === undefined) { kinds[k].other++; return } // a formula with no stored result has no value to compare
+        const seen = t.seen ??= new Set()
+        if (!seen.has(cell)) {
+          if (++distinct > maxDistinct) throw Error(`count_distinct found more than ${maxDistinct.toLocaleString('en-US')} distinct values, so it cannot give an exact number. Narrow the rows with where, or count the values of a smaller column.`)
+          seen.add(cell)
+        }
+        return
+      }
+      const x = numeric(cell), kind = kinds[k]
+      if (x === undefined) {
+        if ((op === 'min' || op === 'max') && isDate(cell)) {
+          kind.dates++
+          if (t.first === undefined || cell < t.first) t.first = cell
+          if (t.last === undefined || cell > t.last) t.last = cell
+        } else kind.other++
+        return
+      }
+      kind.numbers++
       t.n++
       const next = t.sum + x
       t.error += Math.abs(t.sum) >= Math.abs(x) ? t.sum - next + x : x - next + t.sum
@@ -157,16 +183,22 @@ export function* summarizeSteps(bytes: Uint8Array, format: 'xlsx' | 'csv', spec:
 
   yield* readRowsSteps(bytes, format, { start: headerRow, sheet: options.sheet, encoding: options.encoding, each })
   if (!headings) throw Error(`The sheet has no row ${headerRow}. Set header_row to the row that holds the headings.`)
+  const dateColumn = (k: number) => (measures[k].op === 'min' || measures[k].op === 'max') && kinds[k].dates > 0 && !kinds[k].numbers && !kinds[k].other
   const result: Summary = {
     header_row: headerRow, rows_read: rowsRead, rows_matched: rowsMatched,
     groups: [...groups.values()].map(({ key, totals }) => ({
       key,
       values: measures.map(({ op }, k) => {
         const t = totals[k], sum = t.sum + t.error
-        return op === 'count' ? t.n : op === 'sum' ? tidy(sum) : !t.n ? null : op === 'average' ? tidy(sum / t.n) : op === 'min' ? t.min : t.max
+        if (op === 'count') return t.n
+        if (op === 'count_distinct') return t.seen?.size ?? 0
+        if (op === 'sum') return tidy(sum)
+        if (dateColumn(k)) return op === 'min' ? t.first ?? null : t.last ?? null
+        return !t.n ? null : op === 'average' ? tidy(sum / t.n) : op === 'min' ? t.min : t.max
       }),
     })),
   }
+  const skipped = measures.map((_, k) => dateColumn(k) ? 0 : kinds[k].dates + kinds[k].other)
   if (skipped.some(Boolean)) result.skipped = skipped
   if (truncated) result.truncated = true
   return result
