@@ -12,7 +12,8 @@ under `plugins/`.
 | [`secret-scrubber`](plugins/secret-scrubber/) | Redacts credentials from tool results before the model sees them |
 | [`office`](plugins/office/) | Read XLSX and CSV rows, create workbooks and fill a DOCX quotation template (local pilot only) |
 
-For Office, follow the [local setup and quotation demo](plugins/office/README.md).
+For Office, follow the [local setup](plugins/office/README.md#install) and the
+[quotation demo](plugins/office/REFERENCE.md#quotation-demo).
 
 Install a published plugin from the Marketplace in OpenAgentd (**Settings → Plugins**), or
 from a terminal by its marketplace name, which installs the same version:
