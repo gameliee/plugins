@@ -1,4 +1,5 @@
 import { PLACEHOLDER, invalidName, placeholderName, strayBraces } from './_docx.ts'
+import { listed, shown } from './_names.ts'
 import type { Cell } from './_sheet.ts'
 
 const unsafeText = /[\p{Cc}\p{Cf}\u2028\u2029]/u
@@ -93,7 +94,7 @@ function fillReply(template: string, fields: Fields, items: Fields[]) {
   const fill = (line: string, values: Fields, outside: boolean) => line.replace(PLACEHOLDER, (_, inner: string) => {
     const name = placeholderName(inner)!
     checkOptional([name], values, 'The reply template')
-    if (!Object.hasOwn(values, name)) throw new Error(`The reply template uses {{${name}}}, which is not a field. Use ${[...GLOBAL_FIELDS, ...Object.keys(OPTIONAL_FIELDS), ...ITEM_FIELDS].join(', ')}.`)
+    if (!Object.hasOwn(values, name)) throw new Error(`The reply template uses {{${shown(name)}}}, which is not a field. Use ${[...GLOBAL_FIELDS, ...Object.keys(OPTIONAL_FIELDS), ...ITEM_FIELDS].join(', ')}.`)
     if (outside) used.add(name)
     return values[name]
   })
@@ -126,7 +127,7 @@ export function quote(customerName: unknown, requested: unknown, rows: Cell[][],
     const wanted = clean(column)
     const index = headings.indexOf(wanted)
     if (index < 0 || headings.lastIndexOf(wanted) !== index) {
-      throw new Error(`Include the column "${wanted}" once in the first row of the price list. Its headings are: ${headings.filter(Boolean).join(', ') || 'none'}.`)
+      throw new Error(`Include the column "${shown(wanted)}" once in the first row of the price list. Its headings are: ${listed(headings.filter(Boolean) as string[]) || 'none'}.`)
     }
     return index
   })

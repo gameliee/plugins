@@ -2,6 +2,7 @@ import { decodeCodePage, ENCODINGS, type Encoding } from './_codepage.ts'
 import { decode, encode, escape, parse, parseSteps, STOP } from './_xml.ts'
 import { packSteps, unpackSteps } from './_archive.ts'
 import { parseFormula } from './_formula.ts'
+import { listed, shown } from './_names.ts'
 import { finish, SLICE, type Job } from './_job.ts'
 import { calculate, type Formula, type Grid, type Value } from './_calc.ts'
 
@@ -544,13 +545,13 @@ function* readXlsxSteps(bytes: Uint8Array, sheet: string | undefined, requireShe
   // Chart sheets and other entries that are not tables are never chosen by default.
   const tables = sheets.filter(item => item.kind === 'worksheet')
   onSheets?.(tables.map(item => item.hidden ? { name: item.name, hidden: true } : { name: item.name }))
-  const quoted = (items: typeof sheets) => items.map(item => `"${item.name}"${item.hidden ? ' (hidden)' : ''}`).join(', ')
+  const quoted = (items: typeof sheets) => listed(items.map(item => `"${shown(item.name)}"${item.hidden ? ' (hidden)' : ''}`), text => text)
   let chosen = tables.find(item => !item.hidden)
   if (sheet !== undefined) {
     chosen = sheets.find(item => item.name === sheet)
-    if (!chosen) throw Error(`No sheet named "${sheet}" in this workbook. ${tables.length ? `Sheets with rows: ${quoted(tables)}.` : 'It has no worksheets.'}`)
+    if (!chosen) throw Error(`No sheet named "${shown(sheet)}" in this workbook. ${tables.length ? `Sheets with rows: ${quoted(tables)}.` : 'It has no worksheets.'}`)
     if (chosen.kind !== 'worksheet') {
-      throw Error(`"${sheet}" is ${chosen.kind === 'chart' ? 'a chart' : 'not a worksheet'}, not a table. ${tables.length ? `Sheets with rows: ${quoted(tables)}.` : ''}`.trim())
+      throw Error(`"${shown(sheet)}" is ${chosen.kind === 'chart' ? 'a chart' : 'not a worksheet'}, not a table. ${tables.length ? `Sheets with rows: ${quoted(tables)}.` : ''}`.trim())
     }
   } else if (!chosen) {
     throw Error(tables.length ? 'Every worksheet in this workbook is hidden. Name the sheet to read.' : 'This workbook has no worksheet with rows.')

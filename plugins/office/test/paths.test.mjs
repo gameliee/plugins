@@ -42,7 +42,7 @@ test('a host error is not repeated, in a write or in the second file of a quotat
   await assert.rejects(() => failing.call('write_xlsx', { output: 'o.xlsx', sheets }), error => /Could not save o\.xlsx/.test(error.message) && !error.message.includes(secret))
   const prices = [['sku', 'product', 'price_vnd'], ['DEN-01', 'Lamp', 1000]]
   const files = { 'letter.txt': readFileSync(new URL('../demo/reply-template.txt', import.meta.url)), 'prices.xlsx': workbook([{ name: 'Prices', rows: prices }]), 't.docx': docx('{{customer}} {{total}}') }
-  const args = { customer: 'Sample Trading Ltd', items: [{ sku: 'DEN-01', quantity: 12 }], prices: 'prices.xlsx', template: 't.docx', reply_template: 'letter.txt', output: 'o.docx', reply: 'r.txt' }
+  const args = { customer: 'Sample Trading Ltd', currency: 'VND', items: [{ sku: 'DEN-01', quantity: 12 }], prices: 'prices.xlsx', template: 't.docx', reply_template: 'letter.txt', output: 'o.docx', reply: 'r.txt' }
   const second = workspace(files, { write: path => { if (path === 'r.txt') throw new Error(`ENOSPC: no space left on device, write '${secret}/r.txt'`) } })
   assert.throws(() => second.call('quotation', args), error => /^Saved o\.docx, but could not save the draft reply: Could not save r\.txt/.test(error.message) && !error.message.includes(secret))
   assert.ok(second.data.has('o.docx'))

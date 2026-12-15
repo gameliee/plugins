@@ -1,5 +1,7 @@
+import { refuseActive } from "./_active.ts";
 import { check, pack, unpack } from "./_archive.ts";
 import { MAX_TEXT, PLACEHOLDER, apply, checkFields, composeNames, invalidName, paragraphEdits, placeholderName, strayBraces, type Edit, type Fields, type Match, type Run } from "./_docx.ts";
+import { listed, shown } from "./_names.ts";
 import { chartSize, chartsOf, relationships, type Chart } from "./_chart.ts";
 import { decode, encode, parse } from "./_xml.ts";
 
@@ -207,7 +209,7 @@ function fillPart(xml: string, fields: Fields, used: Set<string>, missing: Set<s
       if (!Object.prototype.hasOwnProperty.call(fields, name)) { missing.add(name); continue; }
       while (next < paragraph.breaks.length && paragraph.breaks[next] <= m.index!) next++;
       if (next < paragraph.breaks.length && paragraph.breaks[next] < m.index! + m[0].length) {
-        throw new Error(`The placeholder {{${name}}} in ${label} has a line break or a field, such as a date or a slide number, inside it. Retype it as plain text without that item and try again.`);
+        throw new Error(`The placeholder {{${shown(name)}}} in ${label} has a line break or a field, such as a date or a slide number, inside it. Retype it as plain text without that item and try again.`);
       }
       paragraph.matches.push({ s: m.index!, e: m.index! + m[0].length, name });
     }
@@ -233,6 +235,7 @@ export function fillPptx(bytes: Uint8Array, given: Record<string, string | numbe
   for (const path of parts.keys()) {
     if (path.startsWith("_xmlsignatures/")) throw new Error("This presentation is digitally signed. Filling it would break the signature.");
   }
+  refuseActive(parts, "PowerPoint");
   const out = new Map(parts);
   const used = new Set<string>();
   const missing = new Set<string>();
@@ -248,7 +251,7 @@ export function fillPptx(bytes: Uint8Array, given: Record<string, string | numbe
     if (notes) fillOne(notes, `the notes of slide ${n}`);
   }
   if (missing.size) {
-    throw new Error(`The template has placeholders with no field value: ${[...missing].map(name => `{{${name}}}`).join(", ")}. Add these fields and try again.`);
+    throw new Error(`The template has placeholders with no field value: ${listed(missing, name => `{{${shown(name)}}}`)}. Add these fields and try again.`);
   }
 
   // Placeholders outside the text of a paragraph (alt text, link targets, charts, properties) are never filled.
@@ -264,7 +267,7 @@ export function fillPptx(bytes: Uint8Array, given: Record<string, string | numbe
   }
   const unused = Object.keys(fields).filter(name => !used.has(name));
   if (unused.length) {
-    throw new Error(`These fields have no placeholder in the template: ${unused.join(", ")}. Add the placeholder or remove the field.`);
+    throw new Error(`These fields have no placeholder in the template: ${listed(unused)}. Add the placeholder or remove the field.`);
   }
   return pack(out);
 }

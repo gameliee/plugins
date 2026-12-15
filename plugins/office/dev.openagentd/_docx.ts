@@ -1,8 +1,11 @@
+import { refuseActive } from "./_active.ts";
 import { pack, unpack } from "./_archive.ts";
 import { chartSize, chartsOf, type Chart } from "./_chart.ts";
+import { listed, shown } from "./_names.ts";
 import { decode, encode, escape, parse } from "./_xml.ts";
 
 const MAX_VALUE = 2000;
+const MAX_NAME = 64;
 const PART = /^word\/(document|(header|footer)\d*)\.xml$/;
 
 // Everything between a pair of braces. The text is a valid name only if `placeholderName` accepts it.
@@ -20,7 +23,7 @@ export function placeholderName(inner: string): string | null {
   while (a < b && composed[a] === " ") a++;
   while (b > a && composed[b - 1] === " ") b--;
   const name = composed.slice(a, b);
-  return NAME.test(name) ? name : null;
+  return name.length <= MAX_NAME && NAME.test(name) ? name : null;
 }
 
 // At most 40 characters of the text, quoted, for a message.
@@ -29,7 +32,7 @@ export function quoted(text: string): string {
 }
 
 export function invalidName(raw: string, where: string): Error {
-  return new Error(`The placeholder ${quoted(raw)} in ${where} is not a valid name. Use letters, digits, spaces, _ or -, such as {{contact_name}}.`);
+  return new Error(`The placeholder ${quoted(raw)} in ${where} is not a valid name. Use letters, digits, spaces, _ or -, such as {{contact_name}}.${raw.length > MAX_NAME + 4 ? ` A name has at most ${MAX_NAME} characters.` : ""}`);
 }
 
 // The text of some XML with its tags cut out, as `replace(/<[^>]*>/g, "")` gives it, but linear in the length on
@@ -101,13 +104,13 @@ export function composeNames(fields: Values): Fields {
 
 export function checkFields(fields: Record<string, string>): void {
   for (const [name, value] of Object.entries(fields)) {
-    if (placeholderName(name) !== name) throw new Error(`The field name ${quoted(name)} is not valid. Use letters, digits, spaces, _ or -, such as contact_name.`);
-    if (typeof value !== "string") throw new Error(`The value for field "${name}" must be text or a number.`);
-    if (value.trim() === "") throw new Error(`The value for field "${name}" is empty. Fill it in and try again.`);
-    if (value.length > MAX_VALUE) throw new Error(`The value for field "${name}" is longer than ${MAX_VALUE} characters.`);
+    if (placeholderName(name) !== name) throw new Error(`The field name ${quoted(name)} is not valid. Use letters, digits, spaces, _ or -, such as contact_name.${name.length > MAX_NAME ? ` A name has at most ${MAX_NAME} characters.` : ""}`);
+    if (typeof value !== "string") throw new Error(`The value for field "${shown(name)}" must be text or a number.`);
+    if (value.trim() === "") throw new Error(`The value for field "${shown(name)}" is empty. Fill it in and try again.`);
+    if (value.length > MAX_VALUE) throw new Error(`The value for field "${shown(name)}" is longer than ${MAX_VALUE} characters.`);
     // A line break (\n) is allowed. It becomes a line break in the document.
-    if (/[\x00-\x09\x0b-\x1f\x7f]/.test(value)) throw new Error(`The value for field "${name}" has a control character. Use plain text; a line break (\\n) is fine.`);
-    if (value.includes("{{") || value.includes("}}")) throw new Error(`The value for field "${name}" contains "{{" or "}}", which looks like a placeholder.`);
+    if (/[\x00-\x09\x0b-\x1f\x7f]/.test(value)) throw new Error(`The value for field "${shown(name)}" has a control character. Use plain text; a line break (\\n) is fine.`);
+    if (value.includes("{{") || value.includes("}}")) throw new Error(`The value for field "${shown(name)}" contains "{{" or "}}", which looks like a placeholder.`);
   }
 }
 
@@ -229,7 +232,7 @@ function fillPart(xml: string, fill: Fill, label: string): string {
       if (!scan && !Object.prototype.hasOwnProperty.call(fields, name) && !itemNames.has(name)) { missing.add(name); continue; }
       while (next < breaks.length && breaks[next] <= m.index!) next++;
       if (next < breaks.length && breaks[next] < m.index! + m[0].length) {
-        throw new Error(`The placeholder {{${name}}} in ${label} has a tab or line break, or another non-text item such as a special hyphen, symbol or picture, inside it. Retype it as plain text without that item and try again.`);
+        throw new Error(`The placeholder {{${shown(name)}}} in ${label} has a tab or line break, or another non-text item such as a special hyphen, symbol or picture, inside it. Retype it as plain text without that item and try again.`);
       }
       matches.push({ s: m.index!, e: m.index! + m[0].length, name });
     }
@@ -245,7 +248,7 @@ function fillPart(xml: string, fill: Fill, label: string): string {
     if (!item) continue;
     if (!paragraph.rows.length) {
       if (scan) continue;
-      throw new Error(`The row field {{${item.name}}} in ${label} is not in a table row. Put the row fields (${[...itemNames].map(n => `{{${n}}}`).join(", ")}) in one table row of the template; that row is repeated for each entry of the list.`);
+      throw new Error(`The row field {{${shown(item.name)}}} in ${label} is not in a table row. Put the row fields (${listed(itemNames, n => `{{${shown(n)}}}`)}) in one table row of the template; that row is repeated for each entry of the list.`);
     }
     itemRows.add(paragraph.rows[paragraph.rows.length - 1]);
   }
@@ -302,6 +305,7 @@ function openDocx(bytes: Uint8Array): { parts: Map<string, Uint8Array>; types: s
 function walk(bytes: Uint8Array, fill: Fill): Map<string, Uint8Array> {
   const { parts, types } = openDocx(bytes);
   if (types.includes("macroEnabled")) throw new Error("Macro-enabled documents are not supported.");
+  refuseActive(parts, "Word");
   for (const path of parts.keys()) {
     if (path.startsWith("_xmlsignatures/")) throw new Error("This document is digitally signed. Filling it would break the signature.");
     if (/vbaProject/i.test(path)) throw new Error("This document contains macros, which are not supported.");
@@ -329,7 +333,7 @@ function walk(bytes: Uint8Array, fill: Fill): Map<string, Uint8Array> {
     if (filled !== xml) out.set(path, encode(filled));
   }
   if (fill.missing.size) {
-    throw new Error(`The template has placeholders with no field value: ${[...fill.missing].map(n => `{{${n}}}`).join(", ")}. Add these fields and try again.`);
+    throw new Error(`The template has placeholders with no field value: ${listed(fill.missing, n => `{{${shown(n)}}}`)}. Add these fields and try again.`);
   }
 
   // Placeholders outside w:t (field codes, link targets, hidden parts) are never filled.
@@ -361,7 +365,7 @@ function checkRows(given: unknown): Fields[] {
   const names = Object.keys(rows[0]);
   if (!names.length) throw new Error("Row 1 has no names. Give each row the names of the placeholders in the table row.");
   const differs = rows.findIndex(row => Object.keys(row).length !== names.length || names.some(name => !Object.hasOwn(row, name)));
-  if (differs > 0) throw new Error(`Row ${differs + 1} has different names from row 1. Every row needs the same names: ${names.join(", ")}.`);
+  if (differs > 0) throw new Error(`Row ${differs + 1} has different names from row 1. Every row needs the same names: ${listed(names)}.`);
   rows.forEach(checkFields);
   return rows;
 }
@@ -389,11 +393,11 @@ export function fillDocx(bytes: Uint8Array, given: Values, options: { required?:
   }
   const unused = options.required ? [] : Object.keys(fields).filter(name => !fill.used.has(name) && !fill.rowUsed.has(name));
   if (unused.length) {
-    throw new Error(`These fields have no placeholder in the template: ${unused.join(", ")}. Add the placeholder or remove the field.`);
+    throw new Error(`These fields have no placeholder in the template: ${listed(unused)}. Add the placeholder or remove the field.`);
   }
   const unusedRows = options.required ? [] : itemNames.filter(name => !fill.rowUsed.has(name));
   if (unusedRows.length) {
-    throw new Error(`These row names have no placeholder in the template: ${unusedRows.join(", ")}. Add the placeholder or remove the name.`);
+    throw new Error(`These row names have no placeholder in the template: ${listed(unusedRows)}. Add the placeholder or remove the name.`);
   }
   return pack(out);
 }

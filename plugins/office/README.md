@@ -14,7 +14,7 @@ workspace. The plugin never sends email and never writes to any remote service.
 | `write_docx` | Creates a new `.docx` from `blocks`, with no template: `heading` (level 1 to 3), `paragraph` (`\n` is a line break), `bullets`, `numbered` (each list starts at 1) and `table` (`header`, `rows` and an optional bold `footer` row such as a total, all of text or numbers; a short row is padded, a longer one refused; numbers and text like `"520,000,000"` are right-aligned, numbers written as given). A4, Arial, Word's Heading 1 to 3 styles, and a bold shaded table header row that repeats on each page. No other formatting and no images. |
 | `fill_docx` | Replaces `{{name}}` placeholders in a `.docx` and saves a new file (see Placeholder names below). A value may be text or a number. A line break (`\n`) in a value becomes a line break in Word; other control characters are refused. With `rows`, one table row is repeated for a list (see Repeating a table row below). |
 | `write_pptx` | Creates a new `.pptx` deck from `slides`, with no template (see Writing a deck below): each slide has a `title` and at most one of `bullets`, a `table` or a `chart` (bar, column, line or pie), with optional `notes`. A slide with none of the three, and an optional `subtitle`, is a title slide. 16:9, Arial, dark text on white with one accent colour; the font shrinks to fit. Use `fill_pptx` when the user has a template. |
-| `fill_pptx` | Takes a `.pptx` `template`, a new `.pptx` `output` and `values` (name to text or number), replaces the `{{name}}` placeholders in slide text, table cells, group shapes and speaker notes, and saves a new file; an existing `output` is refused. The same names, values and refusals as `fill_docx` (see Placeholder names below): every placeholder needs a value and every value a placeholder, and the message names the ones that do not match. A placeholder split across runs still works and takes the formatting of the run where it starts; a `\n` in a value becomes a line break (`a:br`) with that formatting. Slide layouts and masters are left as they are, and every other part is copied unchanged. A placeholder in a place the tool does not fill (alt text, a link address, a chart, a date field) is refused, as is a signed deck. Rows are not repeated. `read_pptx` shows where the fields are. |
+| `fill_pptx` | Takes a `.pptx` `template`, a new `.pptx` `output` and `values` (name to text or number), replaces the `{{name}}` placeholders in slide text, table cells, group shapes and speaker notes, and saves a new file; an existing `output` is refused. The same names, values and refusals as `fill_docx` (see Placeholder names below): every placeholder needs a value and every value a placeholder, and the message names the ones that do not match. A placeholder split across runs still works and takes the formatting of the run where it starts; a `\n` in a value becomes a line break (`a:br`) with that formatting. Slide layouts and masters are left as they are, and every other part is copied unchanged. A placeholder in a place the tool does not fill (alt text, a link address, a chart, a date field) is refused, as is a signed deck. Rows are not repeated. `read_pptx` shows where the fields are. A placeholder name has at most 64 characters. |
 | `read_docx` | Read-only. Returns the text and charts of a `.docx` as `parts` of `{part, text, charts?}`: the body, then each header and footer (empty ones left out). One line per paragraph, a line break as `\n`, a tab as `\t`, each table row as one line with its cells joined by ` | `, and `{{placeholders}}` as written even when Word split them across runs. `text` is the document with every tracked change accepted. A part that shows charts also has `charts`, in document order: each `{title?, series: [{name?, categories, values}]}`, read from the values cached in the chart part (what Word shows; the embedded workbook is never opened), with the same rules as `read_pptx`: `categories` are strings, `values` are numbers or `null`, and a chart part that is missing or damaged is left out. A chart in a deleted run or in a fallback copy is not read. A part that has tracked changes also has `changes`, in document order: `{kind: "inserted" | "deleted", text, author?, date?, paragraph}`, one per `w:ins` or `w:del` element (a move is a deletion and an insertion; formatting changes are not listed), with `paragraph` the line of `text` it sits in (the row, in a table). A part whose text is all deleted is still listed, with empty `text`. When `word/comments.xml` has comments the result has `comments`: `{author?, date?, text, on?}` in document order, with `on` the body text between the comment's range markers (cut at 500 characters); replies are separate comments. The agent is told to report pending changes and comments to the user. No formatting, pictures or footnotes. Text, chart data, changes and comments together are cut at 200,000 characters, with `"truncated": true` (kept in that order: the text, then the charts, then the changes, then the comments; the first chart, change or comment that does not fit and all after it are left out). Use it to review a draft, to pull numbers out of a report, to see where a template's fields sit and to check a filled file. |
 | `docx_fields` | Read-only. Takes the template `path` and lists the `{{placeholders}}` of a `.docx` template, so the agent knows which values to ask for: `fields` (outside the item row) and, when a table row holds item placeholders, `item_fields`. `row_fields` lists, for each table row that holds placeholders, the names in that row (left out when no row does), so you can see which row could repeat. Names appear once, in the order first seen in the body, then headers and footers. It refuses the same broken templates `fill_docx` refuses. |
 | `quotation` | Takes a customer name and 1 to 50 items (SKU and quantity), finds each exact SKU in a price list, fills a `.docx` template with one table row per item and, when a reply template (`.txt`) and a `reply` path are given together, writes a draft reply (`.txt`) from it. Without them only the document is written and the result is `{output}`. |
@@ -102,7 +102,7 @@ here, and the names of the row to repeat go in `rows`.
 
 A placeholder is `{{`, a name and `}}`, written as people type it. A name is one
 or more letters or digits (letters from any language, accents included), with single
-spaces, `_` or `-` between them: `{{Date}}`, `{{contact name}}`, `{{Order_ID}}`,
+spaces, `_` or `-` between them, in at most 64 characters: `{{Date}}`, `{{contact name}}`, `{{Order_ID}}`,
 `{{ship_date}}`, `{{part-no}}`. Spaces just inside the braces are ignored:
 `{{ Date }}` is the name `Date`. The key in `fields` is the name as written
 there, capitals included; `Date` and `date` are different fields and are not
@@ -110,6 +110,9 @@ merged. How an accent is stored does not matter: `ê` as one character or as `e`
 `docx_fields` lists names in this form, and `fill_docx` accepts keys of this
 form only. `fill_pptx` takes the same names in `values`; a message there says
 `slide 3` or `the notes of slide 3` where `fill_docx` says the body, a header or a footer.
+
+A message that lists names, headings or sheet names shows at most 10, each cut at
+60 characters, then "and N more".
 
 Anything else between `{{` and `}}` (for example `{{contact.name}}` or `{{}}`),
 an unclosed `{{` and a stray `}}` are refused. The message quotes the text, up
@@ -350,6 +353,19 @@ Not preserved or not supported:
   The stored result may be out of date if someone edited the file without recalculating. For a
   shared formula (Excel's fill-down) only the first cell has the text; the
   others come back with `"formula": ""` and their cached value.
+- A fill copies every part it does not change as it is: comments, tracked
+  changes outside the placeholders, the document properties (author, company,
+  title) and the layouts of a deck all go into the new file. Check them before
+  the file is sent.
+- A fill refuses a template that carries active or remote content, because it
+  would go into the new file: any relationship that points outside the file other
+  than a link to an `http:`, `https:` or `mailto:` address, an OLE object,
+  package, attached template, frame, subdocument or external link relationship,
+  any part under an `embeddings/` folder (which includes the workbook behind a
+  chart), and, in a deck, a link action that runs a program or a macro or opens a
+  file (`ppaction://program`, `ppaction://macro`, `ppaction://hlinkfile`). The
+  message says what was found and to remove it in Word or PowerPoint and save a
+  copy. The read tools still read such files.
 - Placeholders in footnotes, endnotes and comments are not filled. A template
   with one there is refused, so a quotation never goes out half-filled. The
   same goes for the document properties (File > Info > Properties in Word) and
