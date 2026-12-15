@@ -10,7 +10,7 @@ under `plugins/`.
 | [`codex`](plugins/codex/) | Hand coding tasks to the Codex CLI (`codex`) as a background command |
 | [`antigravity`](plugins/antigravity/) | Hand coding tasks to the Antigravity CLI (`agy`) as a background command |
 | [`secret-scrubber`](plugins/secret-scrubber/) | Redacts credentials from tool results before the model sees them |
-| [`office`](plugins/office/) | Read XLSX and CSV rows, create workbooks and fill a DOCX quotation template (local pilot only) |
+| [`office`](plugins/office/) | Read, summarise and create local XLSX, CSV, DOCX and PPTX files, fill Word and PowerPoint templates and draft quotations |
 
 For Office, follow the [local setup](plugins/office/README.md#install) and the
 [quotation demo](plugins/office/REFERENCE.md#quotation-demo).
