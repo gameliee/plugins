@@ -468,7 +468,7 @@ test('docxText writes each table row as one line with cells joined by " | "', ()
 
 test('docxText lists headers and footers in order, skips empty ones and text in a fallback copy', () => {
   const part = (tag, ...paragraphs) => `<w:${tag} xmlns:w="${ns}">${paragraphs.join('')}</w:${tag}>`
-  const box = '<mc:AlternateContent xmlns:mc="urn:mc"><mc:Choice><w:p>' + text('in box') + '</w:p></mc:Choice><mc:Fallback><w:p>' + text('in box') + '</w:p></mc:Fallback></mc:AlternateContent>'
+  const box = '<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><mc:Choice Requires="wps"><w:p>' + text('in box') + '</w:p></mc:Choice><mc:Fallback><w:p>' + text('in box') + '</w:p></mc:Fallback></mc:AlternateContent>'
   const result = docxText(template(para('Body') + box, {
     'word/footer1.xml': part('ftr', para('Page footer')),
     'word/header2.xml': part('hdr', para('Second header')),
@@ -766,8 +766,8 @@ test('docxText lists charts in document order, not in relationship order, and ke
 })
 
 test('docxText reads a chart in the fallback-free copy only and not one in a deleted run', () => {
-  const choice = `<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="x">${wordChart(1)}</mc:Choice><mc:Fallback>${wordChart(2)}</mc:Fallback></mc:AlternateContent>`
-  const removed = `<w:del w:id="1" w:author="L"><w:r><w:drawing><c:chart xmlns:c="c" r:id="rIdC3"/></w:drawing></w:r></w:del>`
+  const choice = `<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><mc:Choice Requires="wps">${wordChart(1)}</mc:Choice><mc:Fallback>${wordChart(2)}</mc:Fallback></mc:AlternateContent>`
+  const removed = `<w:del w:id="1" w:author="L"><w:r><w:drawing><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rIdC3"/></w:drawing></w:r></w:del>`
   const file = docxCharts(choice + `<w:p>${removed}</w:p>`, [bar('Real'), bar('Copy'), bar('Deleted')])
   assert.deepEqual(docxText(file).parts.map(p => p.charts.map(x => x.title)), [['Real']])
 })

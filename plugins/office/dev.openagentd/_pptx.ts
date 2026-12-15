@@ -3,7 +3,7 @@ import { check, pack, unpack } from "./_archive.ts";
 import { MAX_TEXT, PLACEHOLDER, apply, checkFields, composeNames, invalidName, paragraphEdits, placeholderName, strayBraces, type Edit, type Fields, type Match, type Run } from "./_docx.ts";
 import { listed, shown } from "./_names.ts";
 import { chartSize, chartsOf, relationships, type Chart } from "./_chart.ts";
-import { decode, encode, parse } from "./_xml.ts";
+import { decode, encode, parseNs } from "./_xml.ts";
 
 type Slide = { slide: number; hidden?: true; title?: string; text: string; notes?: string; charts?: Chart[] };
 
@@ -26,7 +26,7 @@ function slideItems(xml: string): { hidden: boolean; items: Item[]; charts: stri
   let inText = false;
   let skip = 0;
   const top = () => stack[stack.length - 1];
-  parse(xml, {
+  parseNs(xml, {
     open(name, attrs) {
       if (skip || name === "mc:Fallback") { skip++; return; }
       if (name === "p:sld") hidden = attrs.show === "0" || attrs.show === "false";
@@ -84,7 +84,7 @@ function openPptx(bytes: Uint8Array): Map<string, Uint8Array> {
 // slide part when it has one.
 function* slideParts(parts: Map<string, Uint8Array>): Generator<{ path: string; notes?: string }> {
   const ids: string[] = [];
-  parse(decode(parts.get("ppt/presentation.xml")!), {
+  parseNs(decode(parts.get("ppt/presentation.xml")!), {
     open(name, attrs) {
       if (name === "p:sldId") ids.push(attrs["r:id"]);
     },
@@ -165,8 +165,8 @@ function fillPart(xml: string, fields: Fields, used: Set<string>, missing: Set<s
   let current: Run | null = null;
   let rprStart = -1;
   let rpr = ""; // the formatting of the run being read, copied to the line breaks that a value adds
-  parse(xml, {
-    open(name, attrs, end) {
+  parseNs(xml, {
+    open(name, attrs, end, raw) {
       const parent = open[open.length - 1];
       open.push(name);
       const paragraph = stack[stack.length - 1];
@@ -176,7 +176,7 @@ function fillPart(xml: string, fields: Fields, used: Set<string>, missing: Set<s
       } else if (name === "a:r") rpr = "";
       else if (name === "a:rPr" && parent === "a:r") rprStart = xml.lastIndexOf("<", end - 1);
       else if (name === "a:t" && parent === "a:r" && paragraph) {
-        current = { open: xml.lastIndexOf("<", end - 1), start: end, end, attrs, name, text: "" };
+        current = { open: xml.lastIndexOf("<", end - 1), start: end, end, attrs, name: raw, text: "" };
       }
     },
     text(value) {
@@ -190,13 +190,14 @@ function fillPart(xml: string, fields: Fields, used: Set<string>, missing: Set<s
       } else if (name === "a:t" && current) {
         // <a:t/> closes where it opened; otherwise the end tag may contain spaces.
         current.end = end === current.start ? end : xml.lastIndexOf("<", end - 1);
-        current.split = `</a:t></a:r>${rpr ? `<a:br>${rpr}</a:br>` : "<a:br/>"}<a:r>${rpr}<a:t>`;
+        const prefix = current.name.slice(0, current.name.indexOf(":") + 1); // as the file writes it
+        current.split = `</${prefix}t></${prefix}r>${rpr ? `<${prefix}br>${rpr}</${prefix}br>` : `<${prefix}br/>`}<${prefix}r>${rpr}<${prefix}t>`;
         stack[stack.length - 1].runs.push(current);
         lengthStack[lengthStack.length - 1] += current.text.length;
         current = null;
       } else if (name === "a:p" && stack.length) { lengthStack.pop(); paragraphs.push({ ...stack.pop()!, matches: [] }); }
     },
-  });
+  }, false); // a placeholder is filled in every copy of an mc:AlternateContent
 
   const edits: Edit[] = [];
   for (const paragraph of paragraphs) {

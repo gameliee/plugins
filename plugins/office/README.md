@@ -37,6 +37,17 @@ file or an old-format file renamed (Excel, Word and PowerPoint store both in the
 older container), or anything else that is not a readable Office file. Each
 message says what to do.
 
+In a `.docx` or `.pptx`, elements are matched by namespace and local name, as
+Word and PowerPoint do, not by the prefix a file uses: text under `x:p`, `x:r`
+and `x:t` bound to the Word namespace is read and filled, and a `w:` bound to
+some other namespace is not Word text. Both the transitional and the strict
+namespaces are read. Where a file has an `mc:AlternateContent`, the reading
+tools show the first `mc:Choice` whose `Requires` namespaces Word 2010 or later
+understands (wordprocessingShape, wordml 2010 and 2012 and so on), else the
+`mc:Fallback`, and a fill fills every copy. A prefix the file does not declare is
+refused as damaged XML, as Word does. Worksheets (`.xlsx`) still match elements
+by local name.
+
 ## Local setup
 
 ```bash

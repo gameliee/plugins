@@ -2,7 +2,7 @@ import { refuseActive } from "./_active.ts";
 import { pack, unpack } from "./_archive.ts";
 import { chartSize, chartsOf, type Chart } from "./_chart.ts";
 import { listed, shown } from "./_names.ts";
-import { decode, encode, escape, parse } from "./_xml.ts";
+import { decode, encode, escape, parseNs } from "./_xml.ts";
 
 const MAX_VALUE = 2000;
 const MAX_NAME = 64;
@@ -178,8 +178,8 @@ function fillPart(xml: string, fill: Fill, label: string): string {
   let current: Run | null = null;
   let deleted = "";
   let inDelText = false;
-  parse(xml, {
-    open(name, attrs, end) {
+  parseNs(xml, {
+    open(name, attrs, end, raw) {
       if (name === "w:altChunk") throw new Error("This document embeds other content (altChunk), which is not supported.");
       // A run holds text (w:t) and its formatting (w:rPr). Anything else directly in it, such as a
       // tab, a special hyphen, a symbol or a picture, splits the text around it. The page-break
@@ -193,7 +193,7 @@ function fillPart(xml: string, fill: Fill, label: string): string {
       else if (name === "w:p") { stack.push([]); lengthStack.push(0); trackedStack.push(false); breakStack.push([]); rowsOfParagraph.push([...rowStack]); deleted = ""; }
       else if ((name === "w:ins" || name === "w:del" || name === "w:moveFrom" || name === "w:moveTo") && trackedStack.length) trackedStack[trackedStack.length - 1] = true;
       else if (name === "w:t" && stack.length) {
-        current = { open: xml.lastIndexOf("<", end - 1), start: end, end, attrs, name, text: "" };
+        current = { open: xml.lastIndexOf("<", end - 1), start: end, end, attrs, name: raw, text: "" };
       } else if (name === "w:delText") inDelText = true;
     },
     text(value) {
@@ -216,7 +216,7 @@ function fillPart(xml: string, fill: Fill, label: string): string {
         deleted = "";
       }
     },
-  });
+  }, false); // a placeholder is filled in every copy of an mc:AlternateContent
 
   const found: Paragraph[] = [];
   for (const paragraph of paragraphs) {
@@ -467,7 +467,7 @@ function partText(xml: string): { text: string; changes: Change[]; ranges: Map<s
     if (tracking.length) tracking[tracking.length - 1].text += value;
   };
   const container = (name: string) => name === "w:p" || name === "w:tbl" || name === "w:tr" || name === "w:tc" || name === "w:txbxContent";
-  parse(xml, {
+  parseNs(xml, {
     open(name, attrs) {
       if (skip || name === "mc:Fallback") { skip++; return; }
       if (name === "w:t" || name === "w:delText") inText = name;
@@ -534,7 +534,7 @@ function commentList(xml: string): (Comment & { id: string })[] {
   let line: string | null = null;
   let inText = false;
   let skip = 0;
-  parse(xml, {
+  parseNs(xml, {
     open(name, attrs) {
       if (skip || name === "mc:Fallback") { skip++; return; }
       if (name === "w:comment") current = { id: attrs["w:id"] ?? "", author: attrs["w:author"], date: attrs["w:date"], lines: [] };

@@ -63,7 +63,7 @@ test('pptxText marks a hidden slide and keeps its number', () => {
 })
 
 test('pptxText does not read the text of a mc:Fallback copy', () => {
-  const choice = `<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="x">${shape(null, 'real')}</mc:Choice><mc:Fallback>${shape(null, 'copy')}</mc:Fallback></mc:AlternateContent>`
+  const choice = `<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><mc:Choice Requires="wps">${shape(null, 'real')}</mc:Choice><mc:Fallback>${shape(null, 'copy')}</mc:Fallback></mc:AlternateContent>`
   assert.equal(read([{ shapes: choice }]).slides[0].text, 'real')
 })
 
@@ -188,7 +188,7 @@ test('chart text counts toward the 200,000 character limit; a chart that does no
 })
 
 test('pptxText does not read a chart in a mc:Fallback copy', () => {
-  const choice = `<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="x">${chartFrame(1)}</mc:Choice><mc:Fallback>${chartFrame(2)}</mc:Fallback></mc:AlternateContent>`
+  const choice = `<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><mc:Choice Requires="wps">${chartFrame(1)}</mc:Choice><mc:Fallback>${chartFrame(2)}</mc:Fallback></mc:AlternateContent>`
   const [slide] = read([{ shapes: choice, charts: [chart('Real', ['c:barChart']), chart('Copy', ['c:barChart'])] }]).slides
   assert.deepEqual(slide.charts.map(x => x.title), ['Real'])
 })

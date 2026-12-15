@@ -1,6 +1,6 @@
 // Reading the charts of an Office file: the relationships that point to chart parts, and the values a chart part caches.
 // Shared by .pptx and .docx.
-import { decode, parse } from "./_xml.ts";
+import { decode, parseNs } from "./_xml.ts";
 
 export type Series = { name?: string; categories: string[]; values: (number | null)[] };
 export type Chart = { title?: string; series: Series[] };
@@ -23,7 +23,7 @@ export function relationships(parts: Map<string, Uint8Array>, part: string): Rel
   const rels = parts.get(`${part.slice(0, slash + 1)}_rels/${part.slice(slash + 1)}.rels`);
   const found: Relationship[] = [];
   if (rels) {
-    parse(decode(rels), {
+    parseNs(decode(rels), {
       open(name, attrs) {
         if (name === "Relationship" && attrs.TargetMode !== "External") found.push({ id: attrs.Id, type: attrs.Type ?? "", target: resolve(part, attrs.Target ?? "") });
       },
@@ -64,7 +64,7 @@ export function chartData(xml: string): Chart {
     if (field === "tx") acc.name ??= v;
     else if (levels <= 1) acc[field].set(i, v);
   };
-  parse(xml, {
+  parseNs(xml, {
     open(name, attrs) {
       const parent = path[path.length - 1];
       path.push(name);
