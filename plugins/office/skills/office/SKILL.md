@@ -1,6 +1,6 @@
 ---
 name: office
-description: Read selected XLSX or CSV rows, read the text and chart data of a DOCX (with its tracked changes and comments) or the text and chart data of a PPTX presentation, create a new XLSX, write a new DOCX from text, fill a DOCX or PPTX template, or draft a local quotation of one or several products from a customer's email and a price list. Use for local Office files, not cloud documents.
+description: Read selected XLSX or CSV rows, total, count or group a whole large XLSX or CSV, read the text and chart data of a DOCX (with its tracked changes and comments) or the text and chart data of a PPTX presentation, create a new XLSX, write a new DOCX from text, fill a DOCX or PPTX template, or draft a local quotation of one or several products from a customer's email and a price list. Use for local Office files, not cloud documents.
 ---
 
 # Local Office files
@@ -41,6 +41,12 @@ say which file holds the result, and leave the original unchanged.
   CSV cells come back as text, numbers included, so when you build a workbook
   from CSV rows, write quantities, prices and percentages as numbers (10% as
   0.1), not as the text you read.
+- `summarize_rows`: for totals, counts or per-group sums over a sheet, prefer it to reading every row: it reads
+  the whole file (no 5,000-row limit) and returns only the results. First read the headings with `read_rows`
+  (`count: 1` or a few rows; for a file with title rows, set `header_row`), then name columns by their exact
+  heading. Check `skipped` in the result: it counts non-empty cells that were not added (text, dates, `1,250`,
+  a formula with no stored result); tell the user if it is not 0 and do not present the total as complete.
+  Say which `where` conditions, columns and sheet you used.
 - `write_xlsx`: create a new workbook at `output` (there is no `path`) from 1 to 20
   `sheets`, each `{name, rows, formats?}`. The tool styles the heading row (frozen, with filter buttons), thousands
   separators and column widths itself. The first row is the heading (all text) or the data; there is

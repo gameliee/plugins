@@ -11,7 +11,9 @@ export type Cell = string | number | boolean | null | { formula: string, value?:
 // requireSheet: for an XLSX with several visible worksheets, refuse to guess; the caller must name one.
 // onSheets: receives the workbook's worksheets in order (XLSX only); hidden is set only for hidden ones.
 export type SheetName = { name: string, hidden?: true }
-type Selection = { sheet?: string, start?: number, count?: number, requireSheet?: boolean, encoding?: Encoding, onSheets?: (sheets: SheetName[]) => void }
+// each: receives every row from `start` on, as read, instead of collecting rows (so count and the limits on
+// rows and cells do not apply, and none is returned); the file's own limit still does. A row may be sparse.
+export type Selection = { sheet?: string, start?: number, count?: number, requireSheet?: boolean, encoding?: Encoding, onSheets?: (sheets: SheetName[]) => void, each?: Append }
 
 const maxRows = 5000
 const maxCells = 100_000
@@ -19,7 +21,7 @@ const maxColumn = 16_384
 const maxRow = 1_048_576
 const maxBytes = 10 * 1024 * 1024
 
-type Append = (number: number, row: Cell[]) => void
+export type Append = (number: number, row: Cell[]) => void
 
 const office = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
 const spreadsheet = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
@@ -261,14 +263,14 @@ export const readRows = (bytes: Uint8Array, format: 'xlsx' | 'csv', options: Sel
 // The same, as a job that yields while it expands and reads a workbook (see _job.ts).
 export function* readRowsSteps(bytes: Uint8Array, format: 'xlsx' | 'csv', options: Selection = {}): Job<Cell[][]> {
   if (bytes.length > maxBytes) throw Error('Choose a file up to 10 MiB.')
-  const { start = 1, count = maxRows, sheet, encoding } = options
+  const { start = 1, count = maxRows, sheet, encoding, each } = options
   if (encoding !== undefined && !ENCODINGS.includes(encoding)) throw Error('Choose encoding "utf-8", "windows-1252" or "windows-1258".')
   if (encoding !== undefined && format !== 'csv') throw Error('The encoding option applies to .csv files only.')
   if (!Number.isInteger(start) || start < 1 || start > maxRow) throw Error('Choose a valid starting row, beginning at 1.')
   if (!Number.isInteger(count) || count < 1 || count > maxRows) throw Error('Choose between 1 and 5,000 rows.')
   const rows: Cell[][] = []
   let cells = 0, characters = 0
-  const append: Append = (number, row) => {
+  const collect: Append = (number, row) => {
     if (number < start) return
     // Empty rows are formatting left behind; they are neither counted nor, at the end, returned.
     const empty = isEmpty(row)
@@ -286,9 +288,10 @@ export function* readRowsSteps(bytes: Uint8Array, format: 'xlsx' | 'csv', option
     if (characters > maxBytes) throw Error('Too much text. Select fewer rows.')
     rows.push(Array.from(row, value => value ?? null))
   }
+  const append: Append = each ? (number, row) => { if (number >= start) each(number, row) } : collect
   if (format === 'csv') {
     if (sheet !== undefined) throw Error('CSV files have no sheet names.')
-    readCsv(decodeCsv(bytes, encoding), append)
+    yield* readCsv(decodeCsv(bytes, encoding), append)
   } else if (format === 'xlsx') yield* readXlsxSteps(bytes, sheet, options.requireSheet === true, append, options.onSheets, start, options.count === undefined ? Infinity : start + count)
   else throw Error('Unsupported spreadsheet format.')
   while (rows.length && isEmpty(rows[rows.length - 1])) rows.pop()
@@ -308,7 +311,7 @@ function decodeCsv(bytes: Uint8Array, encoding?: Encoding): string {
 
 const isEmpty = (row: Cell[]) => row.every(value => value == null || value === '')
 
-function readCsv(text: string, append: Append) {
+function* readCsv(text: string, append: Append): Job<void> {
   if (text.includes('\0')) throw Error('Save this file as UTF-8 CSV.')
   // Excel in some locales (such as Vietnamese) separates fields with ; because , is the decimal mark.
   let quoted = false, semicolon = false, comma = false
@@ -322,11 +325,13 @@ function readCsv(text: string, append: Append) {
   const delimiter = semicolon && !comma ? ';' : ','
   const field = new RegExp(`(?:"((?:[^"]|"")*)"|([^${delimiter}"\\r\\n]*))(${delimiter}|\\r\\n?|\\n|$)`, 'y')
   let row: Cell[] = [], number = 1
+  let fields = 0
   while (field.lastIndex < text.length || row.length) {
     const match = field.exec(text)
     if (!match) throw Error(`Check the quotes in CSV row ${number}.`)
     if (row.length === maxColumn) throw Error('Too many CSV columns.')
     row.push(match[1] === undefined ? match[2] : match[1].replace(/""/g, '"'))
+    if (++fields % SLICE === 0) yield
     if (match[3] !== delimiter) {
       append(number++, row)
       row = []

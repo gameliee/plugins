@@ -8,6 +8,7 @@ workspace. The plugin never sends email and never writes to any remote service.
 | Tool | What it does |
 | --- | --- |
 | `read_rows` | Returns up to 5,000 rows from an `.xlsx` or `.csv`. A CSV is read as UTF-8; one saved by Excel on Windows in a code page needs `encoding` (see below). A formula cell comes back as `{"formula": "SUM(C2:C4)"}`, with `"value"` (the result stored in the file, which `write_xlsx` and Excel both save) when the file has one; nothing is calculated. A date cell comes back as `YYYY-MM-DD` text (with a time, `YYYY-MM-DDThh:mm:ss`; a time alone, `hh:mm:ss`). For `.xlsx` it also returns `sheets`, the worksheet names in workbook order, with `hidden: true` on hidden ones. |
+| `summarize_rows` | Read-only. Totals, counts and groups over every row of an `.xlsx` or `.csv`, so a large export needs neither code nor its rows in the conversation (see below). |
 | `read_pptx` | Read-only. Returns the text and charts of a `.pptx` as `slides` in presentation order (the order of `ppt/presentation.xml`, not of the file names), each `{slide, title?, text, notes?, charts?}` with `hidden: true` on a hidden slide. `title` is the title placeholder; `text` has one line per paragraph in shape order (shapes in a group included), a line break as `\n` and each table row as one line with its cells joined by ` | `; `notes` are the speaker notes. `charts` is on a slide that has some, in the order on the slide (group shapes included): each `{title?, series: [{name?, categories, values}]}`, read from the values cached in the chart part (what PowerPoint shows; the embedded workbook is never opened). `categories` are strings, so a date category keeps the serial number the file stores; `values` are numbers, `null` for a point the chart does not have; a chart with multi-level categories gives the innermost level. A chart part that is missing or damaged is left out. Text that only comes from the slide layout or master is not included. No pictures, comments or formatting. Text and chart data together are cut at 200,000 characters, with `"truncated": true`; a chart that does not fit and later slides are left out. Use it to summarise a deck or pull numbers out of it. |
 | `write_xlsx` | Creates a new `.xlsx` with 1 to 20 sheets, each `{name, rows, formats?}`. Text stays text, even if it starts with `=`. A first row of text becomes a dark, frozen heading row with filter buttons; numbers get thousands separators and columns fit their contents. Cells can be formulas and columns can have formats (see below). |
 | `write_docx` | Creates a new `.docx` from `blocks`, with no template: `heading` (level 1 to 3), `paragraph` (`\n` is a line break), `bullets`, `numbered` (each list starts at 1) and `table` (`header`, `rows` and an optional bold `footer` row such as a total, all of text or numbers; a short row is padded, a longer one refused; numbers and text like `"520,000,000"` are right-aligned, numbers written as given). A4, Arial, Word's Heading 1 to 3 styles, and a bold shaded table header row that repeats on each page. No other formatting and no images. |
@@ -160,6 +161,37 @@ of any item is missing or appears twice in the price list, the customer, items,
 reply template or DOCX template break these rules, when the price is missing or not a whole number, or when
 the price cell is a formula.
 
+## Totals and groups over a large sheet
+
+`summarize_rows` reads the whole sheet (not just 5,000 rows; the 10 MiB file
+limit still applies) and returns only the results. `header_row` (default 1) is
+the row with the headings, and the data starts on the next row. `where` has up
+to 10 conditions that must all hold (`=`, `<>`, `>`, `>=`, `<`, `<=`,
+`contains`, `empty`, `not_empty`), `group_by` up to 3 headings and `values` 1
+to 10 of `count`, `sum`, `average`, `min` and `max`. Text compares ignoring
+case, composed as NFC; numbers compare as numbers; dates compare as the
+`YYYY-MM-DD` text `read_rows` returns. A heading is matched exactly after
+trimming; an unknown or repeated heading is refused with the list of headings.
+
+Results are numbers as read. A number cell, text that is a plain number (`1250`,
+`-3.5`, as in any CSV) and a formula cell with a stored numeric result are
+added. Any other cell that is not empty, such as words, a date, `1,250` or a
+formula with no stored result, is not added, and `skipped` says how many there
+were for each value, so a total is never silently short. Whole numbers add
+exactly; decimals are summed without drift and shown to 15 digits. Groups come in
+order of first appearance, ignoring case, at most 5,000 (then
+`"truncated": true`).
+
+```json
+{"path": "orders.xlsx", "where": [{"column": "date", "op": ">=", "value": "2026-01-01"}],
+ "group_by": ["region"], "values": [{"op": "count"}, {"column": "amount", "op": "sum"}]}
+```
+
+```json
+{"header_row": 1, "rows_read": 12000, "rows_matched": 9100,
+ "groups": [{"key": ["North"], "values": [4100, 520000000]}, {"key": ["South"], "values": [5000, 610000000]}]}
+```
+
 ## Writing a workbook
 
 ```json
@@ -259,7 +291,7 @@ Not preserved or not supported:
 - Paths must be relative to the workspace: no absolute paths, `..`, backslashes
   or empty parts.
 - File types are checked by extension: `.xlsx`, `.csv`, `.docx`, `.pptx`, `.txt`.
-- At most 10 MiB per input file, and at most 5,000 rows per read. Empty rows at
+- At most 10 MiB per input file, and at most 5,000 rows per `read_rows` (`summarize_rows` reads them all). Empty rows at
   the end of a sheet are not counted and not returned.
 - A number in a spreadsheet with more than 15 digits before the decimal point is
   refused. Store long codes as text.
