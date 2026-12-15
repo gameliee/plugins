@@ -205,18 +205,19 @@ export function makeTools(decodeBase64: (s: string) => Uint8Array, newPause: () 
     },
   }, {
     name: "fill_docx",
-    description: "Fill {{placeholders}} in Word paragraphs and table cells and save a new local document. Writes a new file only; never replace the original by other means.",
+    description: "Fill {{placeholders}} in Word paragraphs and table cells and save a new local document. Writes a new file only; never replace the original by other means. `fields` give each placeholder one value, in text or a number. For a list (invoice lines, attendees, line items) give `rows`: the one table row of the template that holds any of the names in `rows` is repeated once per row, in order, and filled from it; `fields` placeholders inside that row get their one value in every copy. Every row has the same names, a name is in `fields` or in `rows` and not both, and every name needs a placeholder in the template. Run docx_fields first to see the names and `row_fields`.",
     input: input({
       template, output,
-      fields: { type: "object", description: "Placeholder names without braces mapped to replacement text. A name is letters, digits and single spaces, _ or - between them, with its case as in the template; {{ Date }} (spaces inside the braces are ignored) is filled by Date. A line break (\\n) in a value becomes a line break in Word; other control characters are refused.", additionalProperties: { type: "string" } },
+      fields: { type: "object", description: "Placeholder names without braces mapped to replacement text or a number. A name is letters, digits and single spaces, _ or - between them, with its case as in the template; {{ Date }} (spaces inside the braces are ignored) is filled by Date. A line break (\\n) in a value becomes a line break in Word; other control characters are refused. Use {} when every value is in `rows`.", additionalProperties: { type: ["string", "number"] } },
+      rows: { type: "array", minItems: 1, maxItems: 1000, description: "Optional list of 1 to 1,000 objects, each mapping placeholder names to text or a number, the same names in every object (the table row of the template is repeated once per object, in order). Omit it when nothing repeats.", items: { type: "object", additionalProperties: { type: ["string", "number"] } } },
     }, ["template", "fields", "output"]),
-    run({ template, fields, output }, { files }) {
+    run({ template, fields, rows, output }, { files }) {
       const save = newFile(files, output, "docx");
-      return JSON.stringify({ output: save(fillDocx(read(files, template, "docx"), fields)) });
+      return JSON.stringify({ output: save(fillDocx(read(files, template, "docx"), fields, { items: rows ?? undefined })) });
     },
   }, {
     name: "docx_fields",
-    description: "List the {{placeholders}} of a local Word template without changing it, so you know which values to ask for. `fields` are the names outside the item row, in the order they first appear in the body, headers and footers. When one table row holds item placeholders (sku, product, quantity, unit_price, amount) that quotation repeats per item, `item_fields` lists the names in that row. Refuses a template that fill_docx could not fill.",
+    description: "List the {{placeholders}} of a local Word template without changing it, so you know which values to ask for. `fields` are the names outside the item row, in the order they first appear in the body, headers and footers. `row_fields` (when the template has any) lists, for each table row that holds placeholders, the names in that row, in document order: a row that should repeat for a list (invoice lines, attendees) is one of these, and its names go in fill_docx `rows`. When one table row holds item placeholders (sku, product, quantity, unit_price, amount) that quotation repeats per item, `item_fields` lists the names in that row. Refuses a template that fill_docx could not fill.",
     readOnly: true,
     input: input({ path: text("Workspace path to the .docx template.") }, ["path"]),
     run({ path }, { files }) {

@@ -75,7 +75,7 @@ test('stops on absent or incomplete fields instead of producing a partial docume
   for (const body of [para('No fields'), para('{{sku}} {{missing}}'), para('{{sku}} {{bad'), para('{{s') + para('ku}}'), para('{{constructor}}')]) {
     assert.throws(() => fillDocx(template(body), { sku: 'A' }), /placeholder|field/i)
   }
-  for (const sku of ['{{missing}}', ' ', null, 42]) {
+  for (const sku of ['{{missing}}', ' ', null, true]) {
     assert.throws(() => fillDocx(template(para('{{sku}}')), { sku }), /placeholder|field/i)
   }
 })
@@ -239,9 +239,9 @@ test('an item placeholder outside a table row is refused with a pointer to one t
 
 test('more than one item row is refused', () => {
   const two = para('{{customer}} {{total}}') + table(row('{{sku}}'), row('{{product}}'))
-  assert.throws(() => fillDocx(template(two), globals, quoteOptions), /one table row with item fields/)
+  assert.throws(() => fillDocx(template(two), globals, quoteOptions), /one table row with row fields/)
   const other = `<w:ftr xmlns:w="${ns}">${table(row('{{amount}}'))}</w:ftr>`
-  assert.throws(() => fillDocx(template(para('{{customer}} {{total}}') + table(row('{{sku}}')), { 'word/footer1.xml': other }), globals, quoteOptions), /one table row with item fields/)
+  assert.throws(() => fillDocx(template(para('{{customer}} {{total}}') + table(row('{{sku}}')), { 'word/footer1.xml': other }), globals, quoteOptions), /one table row with row fields/)
   // A table whose other rows have no item placeholder is fine.
   assert.doesNotThrow(() => fillDocx(template(para('{{customer}} {{total}}') + table(row('{{sku}}'), row('Note'))), globals, quoteOptions))
 })
@@ -266,7 +266,7 @@ test('item values are checked like other values; an unknown placeholder still st
   const doc = template(para('{{customer}} {{total}}') + table(row('{{sku}} {{product}}')))
   assert.throws(() => fillDocx(doc, globals, { ...quoteOptions, items: [lines[0], { ...lines[1], product: ' ' }] }), /product/)
   assert.throws(() => fillDocx(doc, globals, { ...quoteOptions, items: [{ ...lines[0], product: '{{x}}' }] }), /product/)
-  assert.throws(() => fillDocx(doc, globals, { ...quoteOptions, items: [] }), /item/)
+  assert.throws(() => fillDocx(doc, globals, { ...quoteOptions, items: [] }), /1 to 1,000/)
   assert.throws(() => fillDocx(template(para('{{customer}} {{total}} {{nope}}') + table(row('{{sku}}'))), globals, quoteOptions), /\{\{nope\}\}/)
   assert.throws(() => fillDocx(template(para('{{customer}} {{total}}') + table(row('{{sku}} {{nope}}'))), globals, quoteOptions), /\{\{nope\}\}/)
   const tracked = '<w:tr><w:tc><w:p><w:ins><w:r><w:t>{{sku}}</w:t></w:r></w:ins></w:p></w:tc></w:tr>'
@@ -276,6 +276,112 @@ test('item values are checked like other values; an unknown placeholder still st
 test('without items, a row is filled once and nothing is repeated', () => {
   const out = bodyOf(fillDocx(template(table(row('{{sku}}', '{{amount}}'))), { sku: 'A', amount: '1' }))
   assert.equal(out, `<w:document xmlns:w="${ns}"><w:body>${table(row('A', '1'))}</w:body></w:document>`)
+})
+
+// Rows for any list: fill_docx passes them as `items`.
+const invoiceRows = [
+  { No: 1, Description: 'Lamp', Qty: 2, Amount: '2,000' },
+  { No: 2, Description: 'Fan & Co', Qty: 1, Amount: '3,000' },
+]
+const invoiceBody = para('Invoice for {{customer}}') +
+  table(row('No', 'Description', 'Qty', 'Amount'), row('{{No}}', '{{Description}}', '{{Qty}}', '{{Amount}}')) +
+  para('Total {{total}}')
+const invoiceFields = { customer: 'Lan', total: '5,000' }
+const invoiceHeader = row('No', 'Description', 'Qty', 'Amount')
+
+test('an invoice: the row with the row names is repeated per object, and the totals outside are filled once', () => {
+  const out = bodyOf(fillDocx(template(invoiceBody), invoiceFields, { items: invoiceRows }))
+  const expected = para('Invoice for Lan') + table(invoiceHeader, row('1', 'Lamp', '2', '2,000'), row('2', 'Fan &amp; Co', '1', '3,000')) + para('Total 5,000')
+  assert.equal(out, `<w:document xmlns:w="${ns}"><w:body>${expected}</w:body></w:document>`)
+})
+
+test('an attendee list of 1,000 rows keeps the order', () => {
+  const people = Array.from({ length: 1000 }, (_, i) => ({ name: `Guest ${i + 1}` }))
+  const out = bodyText(fillDocx(template(table(row('Name'), row('{{name}}'))), {}, { items: people }))
+  assert.equal(out, 'Name' + people.map(p => p.name).join(''))
+  assert.throws(() => fillDocx(template(table(row('{{name}}'))), {}, { items: [...people, { name: 'More' }] }), /1,000/)
+  assert.throws(() => fillDocx(template(table(row('{{name}}'))), {}, { items: [] }), /1 to 1,000/)
+})
+
+test('a row mixes row names with a field, which gets its one value in every copy', () => {
+  const body = table(row('{{event}}: {{name}}', '{{seat}}'))
+  const out = bodyText(fillDocx(template(body), { event: 'Gala' }, { items: [{ name: 'An', seat: 4 }, { name: 'Bình', seat: 5 }] }))
+  assert.equal(out, 'Gala: An4Gala: Bình5')
+})
+
+test('Vietnamese row names and values', () => {
+  const items = [{ 'Tên hàng': 'Đèn bàn', 'Số lượng': 3 }, { 'Tên hàng': 'Quạt', 'Số lượng': 10 }]
+  const body = table(row('Tên hàng', 'Số lượng'), row('{{Tên hàng}}', '{{Số lượng}}'))
+  assert.equal(bodyText(fillDocx(template(body), {}, { items })), 'Tên hàngSố lượngĐèn bàn3Quạt10')
+  // A name stored with combined accents in the template is the same name.
+  assert.equal(bodyText(fillDocx(template(table(row('{{Tên hàng}}'.normalize('NFD')))), {}, { items: [{ 'Tên hàng': 'Đèn' }] })), 'Đèn')
+})
+
+test('a placeholder split across runs inside the repeated row is filled in every copy', () => {
+  const split = '<w:tr><w:tc><w:p><w:r><w:t>{{Descr</w:t></w:r><w:r><w:t>iption}} ({{Q</w:t></w:r><w:r><w:t>ty}})</w:t></w:r></w:p></w:tc></w:tr>'
+  const out = bodyText(fillDocx(template(table(split)), {}, { items: invoiceRows.map(({ Description, Qty }) => ({ Description, Qty })) }))
+  assert.equal(out, 'Lamp (2)Fan &amp; Co (1)')
+})
+
+test('numbers are accepted as values and written as String(number)', () => {
+  assert.equal(bodyText(fillDocx(template(para('{{a}} {{b}}')), { a: 12.5, b: 0 })), '12.5 0')
+  assert.equal(bodyText(fillDocx(template(table(row('{{n}}'))), {}, { items: [{ n: 7 }, { n: -1.25 }] })), '7-1.25')
+  assert.throws(() => fillDocx(template(para('{{a}}')), { a: Infinity }), /must be text or a number/)
+  assert.throws(() => fillDocx(template(para('{{a}}')), { a: true }), /must be text or a number/)
+  assert.throws(() => fillDocx(template(table(row('{{a}}'))), {}, { items: [{ a: null }] }), /must be text or a number/)
+})
+
+test('rows whose names differ are refused, naming the first row that differs', () => {
+  const doc = template(invoiceBody)
+  const refuse = (items, pattern) => assert.throws(() => fillDocx(doc, invoiceFields, { items }), pattern)
+  refuse([invoiceRows[0], invoiceRows[1], { No: 3, Description: 'x', Qty: 1 }], /^Error: Row 3 has different names from row 1\./)
+  refuse([invoiceRows[0], { ...invoiceRows[1], Extra: 'y' }], /^Error: Row 2 has different names from row 1\./)
+  refuse([{}], /Row 1 has no names/)
+  refuse([invoiceRows[0], 'Lamp'], /Row 2 must be an object/)
+  refuse('Lamp', /list of objects/)
+})
+
+test('a name in both the fields and the rows is refused', () => {
+  const doc = template(para('{{Description}}') + table(row('{{Description}}')))
+  assert.throws(() => fillDocx(doc, { Description: 'x' }, { items: [{ Description: 'y' }] }), /^Error: "Description" is in both fields and rows\. Give it in one of them\./)
+})
+
+test('a row name with no placeholder in the template is refused like an unused field', () => {
+  const doc = template(table(row('{{No}}', '{{Description}}')))
+  assert.throws(() => fillDocx(doc, {}, { items: [{ No: 1, Description: 'a', Qty: 2, Note: 'b' }] }),
+    /^Error: These row names have no placeholder in the template: Qty, Note\. Add the placeholder or remove the name\./)
+  // Names that sit in no table row are refused as well.
+  assert.throws(() => fillDocx(template(para('{{Qty}}')), {}, { items: [{ Qty: 1 }] }), /not in a table row/)
+  // Quotation lets an item name go unused; so does any caller that names the required fields.
+  assert.doesNotThrow(() => fillDocx(template(para('{{customer}} {{total}}') + table(row('{{sku}}'))), globals, quoteOptions))
+})
+
+test('two different table rows that hold row names are refused', () => {
+  const doc = template(table(row('{{No}}'), row('{{Description}}')))
+  assert.throws(() => fillDocx(doc, {}, { items: invoiceRows }), /more than one table row with row fields/)
+  const footer = `<w:ftr xmlns:w="${ns}">${table(row('{{Qty}}'))}</w:ftr>`
+  assert.throws(() => fillDocx(template(table(row('{{No}}')), { 'word/footer1.xml': footer }), {}, { items: invoiceRows }), /more than one table row with row fields/)
+  // One table row may hold all the names, in several cells.
+  assert.doesNotThrow(() => fillDocx(template(table(row('{{No}}', '{{Description}}', '{{Qty}}', '{{Amount}}'))), {}, { items: invoiceRows }))
+})
+
+test('docxFields lists the names of each table row that holds placeholders as row_fields', () => {
+  const body = para('{{customer}}') + table(row('No', 'Description'), row('{{No}}', '{{Description}} {{customer}}'), row('{{No}}', 'x')) +
+    table(row('Total', '{{total}}')) + para('{{note}}')
+  const footer = `<w:ftr xmlns:w="${ns}">${table(row('{{page}}', '{{city}}'))}</w:ftr>`
+  assert.deepEqual(listed(body, { 'word/footer1.xml': footer }), {
+    fields: ['customer', 'No', 'Description', 'total', 'note', 'page', 'city'],
+    row_fields: [['No', 'Description', 'customer'], ['No'], ['total'], ['page', 'city']],
+  })
+  // A row that holds quotation's item names is also item_fields, and its names are not in fields.
+  assert.deepEqual(listed(table(row('{{sku}} {{name}}'))), { fields: [], item_fields: ['sku', 'name'], row_fields: [['sku', 'name']] })
+  // Only the innermost row of a nested table holds the placeholder.
+  assert.deepEqual(listed(`<w:tr><w:tc>${para('{{outer}}')}${table(row('{{inner}}'))}</w:tc></w:tr>`).row_fields, [['outer'], ['inner']])
+})
+
+test('a name that is in a row with a placeholder split across runs is listed once', () => {
+  const split = '<w:tr><w:tc><w:p><w:r><w:t>{{Descr</w:t></w:r><w:r><w:t>iption}} {{Description}}</w:t></w:r></w:p></w:tc></w:tr>'
+  assert.deepEqual(listed(table(split)).row_fields, [['Description']])
 })
 
 test('a line break in a value becomes a Word line break inside the same run', () => {
@@ -311,16 +417,16 @@ test('docxFields lists each placeholder once, in order: body, then headers and f
   const header = `<w:hdr xmlns:w="${ns}">${para('{{company}}')}</w:hdr>`
   const body = para('Dear {{contact_name}}') + '<w:p><w:r><w:t>{{ad</w:t></w:r><w:r><w:t>dress}} {{contact_name}}</w:t></w:r></w:p>' + table(row('{{city}}'))
   assert.deepEqual(listed(body, { 'word/footer1.xml': footer, 'word/header1.xml': header }),
-    { fields: ['contact_name', 'address', 'city', 'page_note', 'company'] })
+    { fields: ['contact_name', 'address', 'city', 'page_note', 'company'], row_fields: [['city']] })
   assert.deepEqual(listed(para('No fields')), { fields: [] })
 })
 
 test('docxFields separates the fields of the item row, and leaves item_fields out without one', () => {
   const body = para('{{customer}}') + table(row('SKU', 'Amount'), row('{{sku}} {{customer}}', '{{amount}} {{product}}')) + para('Total {{total}} {{item_count}}')
-  assert.deepEqual(listed(body), { fields: ['customer', 'total', 'item_count'], item_fields: ['sku', 'customer', 'amount', 'product'] })
+  assert.deepEqual(listed(body), { fields: ['customer', 'total', 'item_count'], item_fields: ['sku', 'customer', 'amount', 'product'], row_fields: [['sku', 'customer', 'amount', 'product']] })
   // Item names outside a table row are ordinary fields here, so a plain fill_docx template can still be read.
   assert.deepEqual(listed(para('{{sku}} {{amount}}')), { fields: ['sku', 'amount'] })
-  assert.deepEqual(listed(table(row('{{name}}'))), { fields: ['name'] })
+  assert.deepEqual(listed(table(row('{{name}}'))), { fields: ['name'], row_fields: [['name']] })
 })
 
 test('docxFields refuses the templates fillDocx cannot fill', () => {
@@ -577,7 +683,7 @@ test('item and reserved names work padded; a capitalised reserved name is not th
   const out = bodyOf(fillDocx(template(body), globals, quoteOptions))
   assert.match(out, /Lan: 7,000 \(3\)/)
   assert.match(out, /A-1.*2,000.*B-2.*3,000.*C-3.*2,000/s)
-  assert.deepEqual(listed(body), { fields: ['customer', 'total', 'item_count'], item_fields: ['sku', 'amount'] })
+  assert.deepEqual(listed(body), { fields: ['customer', 'total', 'item_count'], item_fields: ['sku', 'amount'], row_fields: [['sku', 'amount']] })
   assert.throws(() => fillDocx(template(para('{{customer}} {{Total}}')), globals, quoteOptions), /\{\{Total\}\}/)
   assert.throws(() => fillDocx(template(para('{{customer}} {{ Total }}')), { customer: 'Lan', total: '1' }, { required: ['customer', 'total'] }), /\{\{Total\}\}/)
 })

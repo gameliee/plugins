@@ -81,7 +81,7 @@ say which file holds the result, and leave the original unchanged.
   `"1.200.000 ₫"` if it needs separators; text like `"520,000,000"` is
   right-aligned too). There is no bold, colour or image. Check
   the result with `read_docx`. Use `fill_docx` when the user has a template.
-- `fill_docx`: fill the `template` .docx into a new `output` .docx. Give `fields` as names without braces and literal text values.
+- `fill_docx`: fill the `template` .docx into a new `output` .docx. Give `fields` as names without braces and literal text or number values.
   A name is letters, digits and single spaces, `_` or `-` between them, such as
   `Date`, `contact name` or `Order_ID`; letters from any language, accents
   included, are fine. Write each key as the
@@ -92,6 +92,13 @@ say which file holds the result, and leave the original unchanged.
   a fix, tell the user which placeholder to correct in the template.
   Keep the supplied template. Ask for missing values rather than inventing them.
   Use `\n` in a value for a line break, such as in an address.
+  For an invoice, a list of attendees or other line items, give `rows`: a list
+  of 1 to 1,000 objects with the same names in each. The one table row that
+  holds those names is repeated once per object, in order. Run `docx_fields`
+  first: `row_fields` lists the names of each table row that holds
+  placeholders, so you can see which row to repeat. Totals and other
+  placeholders outside that row stay in `fields`; a name is in `fields` or in
+  `rows`, not both.
 - `fill_pptx`: fills a PowerPoint template. `template` is the .pptx, `output` a
   new .pptx and `values` maps names to text or numbers, with the same name rules
   as `fill_docx`. Run `read_pptx` first: the `{{placeholders}}` are in its
@@ -139,7 +146,8 @@ say which file holds the result, and leave the original unchanged.
   kept; spaces inside the braces dropped).
   Use it before `fill_docx` to see which values to ask the user for, and to check
   a template before `quotation`: `fields` are outside the item row, `item_fields`
-  (when present) are in the row that is repeated for each item.
+  (when present) are in the row that is repeated for each item. `row_fields`
+  (when present) lists the names in each table row that holds placeholders.
 - `quotation`: read the customer's email yourself, then pass `customer` (one
   line) and `items`, a list of `{sku, quantity}` for each product asked for,
   with each SKU once and quantities added together. If the email is unclear

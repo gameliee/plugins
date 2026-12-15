@@ -238,11 +238,49 @@ test("docx_fields lists a template's placeholders without writing anything", () 
   const tool = makeTools(() => assert.fail()).find(t => t.name === "docx_fields");
   assert.deepEqual([tool.input.required, Object.keys(tool.input.properties)], [["path"], ["path"]]);
   assert.deepEqual(JSON.parse(call("docx_fields", { path: "t.docx" })),
-    { fields: ["customer", "total"], item_fields: ["sku", "product", "quantity", "unit_price", "amount"] });
+    { fields: ["customer", "total"], item_fields: ["sku", "product", "quantity", "unit_price", "amount"], row_fields: [["sku", "product", "quantity", "unit_price", "amount"]] });
   assert.deepEqual(JSON.parse(call("docx_fields", { path: "plain.docx" })), { fields: ["contact_name"] });
   assert.deepEqual([...data.keys()], ["t.docx", "plain.docx"]);
   assert.throws(() => call("docx_fields", { path: "../t.docx" }), /workspace/);
   assert.throws(() => call("docx_fields", { path: "t.txt" }), /\.docx/);
+});
+
+const tableOf = (...rows) => `<w:tbl>${rows.map(cells => `<w:tr>${cells.map(c => `<w:tc><w:p><w:r><w:t>${c}</w:t></w:r></w:p></w:tc>`).join("")}</w:tr>`).join("")}</w:tbl>`;
+const invoice = docxBody(`<w:p><w:r><w:t>Invoice {{number}}</w:t></w:r></w:p>${tableOf(["No", "Description", "Qty", "Amount"], ["{{No}}", "{{Description}}", "{{Qty}}", "{{Amount}}"])}`);
+
+test("fill_docx repeats the table row that holds the names of `rows`, and takes numbers", () => {
+  const { call, data } = workspace({ "inv.docx": invoice });
+  const tool = makeTools(() => assert.fail()).find(t => t.name === "fill_docx");
+  const { fields, rows } = tool.input.properties;
+  assert.deepEqual([tool.input.required, fields.additionalProperties.type], [["template", "fields", "output"], ["string", "number"]]);
+  assert.deepEqual([rows.type, rows.minItems, rows.maxItems, rows.items.type, rows.items.additionalProperties.type], ["array", 1, 1000, "object", ["string", "number"]]);
+  assert.deepEqual(JSON.parse(call("fill_docx", {
+    template: "inv.docx", output: "out.docx", fields: { number: 7 },
+    rows: [{ No: 1, Description: "Đèn", Qty: 2, Amount: "2,000" }, { No: 2, Description: "Quạt", Qty: 1, Amount: "3,000" }],
+  })), { output: "out.docx" });
+  assert.equal(decode(unpack(data.get("out.docx")).get("word/document.xml")).replace(/<[^>]+>/g, ""), "Invoice 7NoDescriptionQtyAmount1Đèn22,0002Quạt13,000");
+  // Without rows, nothing is repeated.
+  call("fill_docx", { template: "inv.docx", output: "plain.docx", fields: { number: 7, No: 1, Description: "a", Qty: 2, Amount: 3 } });
+  assert.equal(decode(unpack(data.get("plain.docx")).get("word/document.xml")).match(/<w:tr>/g).length, 2);
+});
+
+test("fill_docx refuses rows that do not fit the template, and writes nothing", () => {
+  const { call, data } = workspace({ "inv.docx": invoice });
+  const rows = [{ No: 1, Description: "a", Qty: 2, Amount: 3 }];
+  const run = args => call("fill_docx", { template: "inv.docx", output: "out.docx", fields: { number: 7 }, rows, ...args });
+  assert.throws(() => run({ rows: [rows[0], { No: 2 }] }), /Row 2 has different names from row 1/);
+  assert.throws(() => run({ fields: { number: 7, No: 1 } }), /"No" is in both fields and rows/);
+  assert.throws(() => run({ rows: [{ ...rows[0], Extra: "x" }] }), /no placeholder in the template: Extra/);
+  assert.throws(() => run({ rows: [] }), /1 to 1,000/);
+  assert.throws(() => run({ rows: "x" }), /list of objects/);
+  assert.deepEqual([...data.keys()], ["inv.docx"]);
+});
+
+test("docx_fields lists row_fields, the names in each table row that holds placeholders", () => {
+  const { call } = workspace({ "inv.docx": invoice });
+  assert.deepEqual(JSON.parse(call("docx_fields", { path: "inv.docx" })),
+    { fields: ["number", "No", "Description", "Qty", "Amount"], row_fields: [["No", "Description", "Qty", "Amount"]] });
+  assert.match(makeTools(() => assert.fail()).find(t => t.name === "docx_fields").description, /row_fields/);
 });
 
 test("read_docx returns the text of a Word file without writing anything", () => {

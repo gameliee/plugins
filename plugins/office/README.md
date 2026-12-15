@@ -12,10 +12,10 @@ workspace. The plugin never sends email and never writes to any remote service.
 | `read_pptx` | Read-only. Returns the text and charts of a `.pptx` as `slides` in presentation order (the order of `ppt/presentation.xml`, not of the file names), each `{slide, title?, text, notes?, charts?}` with `hidden: true` on a hidden slide. `title` is the title placeholder; `text` has one line per paragraph in shape order (shapes in a group included), a line break as `\n` and each table row as one line with its cells joined by ` | `; `notes` are the speaker notes. `charts` is on a slide that has some, in the order on the slide (group shapes included): each `{title?, series: [{name?, categories, values}]}`, read from the values cached in the chart part (what PowerPoint shows; the embedded workbook is never opened). `categories` are strings, so a date category keeps the serial number the file stores; `values` are numbers, `null` for a point the chart does not have; a chart with multi-level categories gives the innermost level. A chart part that is missing or damaged is left out. Text that only comes from the slide layout or master is not included. No pictures, comments or formatting. Text and chart data together are cut at 200,000 characters, with `"truncated": true`; a chart that does not fit and later slides are left out. Use it to summarise a deck or pull numbers out of it. |
 | `write_xlsx` | Creates a new `.xlsx` with 1 to 20 sheets, each `{name, rows, formats?}`. Text stays text, even if it starts with `=`. A first row of text becomes a dark, frozen heading row with filter buttons; numbers get thousands separators and columns fit their contents. Cells can be formulas and columns can have formats (see below). |
 | `write_docx` | Creates a new `.docx` from `blocks`, with no template: `heading` (level 1 to 3), `paragraph` (`\n` is a line break), `bullets`, `numbered` (each list starts at 1) and `table` (`header`, `rows` and an optional bold `footer` row such as a total, all of text or numbers; a short row is padded, a longer one refused; numbers and text like `"520,000,000"` are right-aligned, numbers written as given). A4, Arial, Word's Heading 1 to 3 styles, and a bold shaded table header row that repeats on each page. No other formatting and no images. |
-| `fill_docx` | Replaces `{{name}}` placeholders in a `.docx` and saves a new file (see Placeholder names below). A line break (`\n`) in a value becomes a line break in Word; other control characters are refused. |
+| `fill_docx` | Replaces `{{name}}` placeholders in a `.docx` and saves a new file (see Placeholder names below). A value may be text or a number. A line break (`\n`) in a value becomes a line break in Word; other control characters are refused. With `rows`, one table row is repeated for a list (see Repeating a table row below). |
 | `fill_pptx` | Takes a `.pptx` `template`, a new `.pptx` `output` and `values` (name to text or number), replaces the `{{name}}` placeholders in slide text, table cells, group shapes and speaker notes, and saves a new file; an existing `output` is refused. The same names, values and refusals as `fill_docx` (see Placeholder names below): every placeholder needs a value and every value a placeholder, and the message names the ones that do not match. A placeholder split across runs still works and takes the formatting of the run where it starts; a `\n` in a value becomes a line break (`a:br`) with that formatting. Slide layouts and masters are left as they are, and every other part is copied unchanged. A placeholder in a place the tool does not fill (alt text, a link address, a chart, a date field) is refused, as is a signed deck. Rows are not repeated. `read_pptx` shows where the fields are. |
 | `read_docx` | Read-only. Returns the text and charts of a `.docx` as `parts` of `{part, text, charts?}`: the body, then each header and footer (empty ones left out). One line per paragraph, a line break as `\n`, a tab as `\t`, each table row as one line with its cells joined by ` | `, and `{{placeholders}}` as written even when Word split them across runs. `text` is the document with every tracked change accepted. A part that shows charts also has `charts`, in document order: each `{title?, series: [{name?, categories, values}]}`, read from the values cached in the chart part (what Word shows; the embedded workbook is never opened), with the same rules as `read_pptx`: `categories` are strings, `values` are numbers or `null`, and a chart part that is missing or damaged is left out. A chart in a deleted run or in a fallback copy is not read. A part that has tracked changes also has `changes`, in document order: `{kind: "inserted" | "deleted", text, author?, date?, paragraph}`, one per `w:ins` or `w:del` element (a move is a deletion and an insertion; formatting changes are not listed), with `paragraph` the line of `text` it sits in (the row, in a table). A part whose text is all deleted is still listed, with empty `text`. When `word/comments.xml` has comments the result has `comments`: `{author?, date?, text, on?}` in document order, with `on` the body text between the comment's range markers (cut at 500 characters); replies are separate comments. The agent is told to report pending changes and comments to the user. No formatting, pictures or footnotes. Text, chart data, changes and comments together are cut at 200,000 characters, with `"truncated": true` (kept in that order: the text, then the charts, then the changes, then the comments; the first chart, change or comment that does not fit and all after it are left out). Use it to review a draft, to pull numbers out of a report, to see where a template's fields sit and to check a filled file. |
-| `docx_fields` | Read-only. Takes the template `path` and lists the `{{placeholders}}` of a `.docx` template, so the agent knows which values to ask for: `fields` (outside the item row) and, when a table row holds item placeholders, `item_fields`. Names appear once, in the order first seen in the body, then headers and footers. It refuses the same broken templates `fill_docx` refuses. |
+| `docx_fields` | Read-only. Takes the template `path` and lists the `{{placeholders}}` of a `.docx` template, so the agent knows which values to ask for: `fields` (outside the item row) and, when a table row holds item placeholders, `item_fields`. `row_fields` lists, for each table row that holds placeholders, the names in that row (left out when no row does), so you can see which row could repeat. Names appear once, in the order first seen in the body, then headers and footers. It refuses the same broken templates `fill_docx` refuses. |
 | `quotation` | Takes a customer name and 1 to 50 items (SKU and quantity), finds each exact SKU in a price list, fills a `.docx` template with one table row per item and writes a draft reply (`.txt`) from a reply template (`.txt`). |
 
 `read_rows` reads the first visible worksheet unless you name a `sheet`. Chart
@@ -71,6 +71,31 @@ a quantity, it asks you instead of guessing. You get `quotation.docx` and
 `reply.txt`. Open both and check the customer, SKUs, quantities and the amounts
 before tax. Nothing is sent. Prices are only ever read from the price list.
 
+### Repeating a table row
+
+`fill_docx` takes an optional `rows`: 1 to 1,000 objects, each mapping
+placeholder names to text or a number. Every object has the same names; if one
+differs, the message names the first row that does. The one table row of the
+template that holds any of those names is repeated once per object, in order,
+and each copy is filled from its object. Other rows, such as the heading row, and
+everything outside the table, such as a total, appear once and are filled from
+`fields`. A `fields` placeholder inside the repeated row gets its one value in
+every copy. A name is in `fields` or in `rows`, not both. The rules for names
+and values are those of `fields`, and every row name needs a placeholder in the
+template, or the fill is refused like an unused field. So is a row name outside
+a table row, and a template with two different table rows that hold row names.
+Without `rows`, nothing is repeated. For example, an invoice with the table row
+`{{No}} | {{Description}} | {{Qty}} | {{Amount}}` and `{{total}}` below it:
+
+```json
+{"fields": {"total": "5,000"},
+ "rows": [{"No": 1, "Description": "Lamp", "Qty": 2, "Amount": "2,000"},
+          {"No": 2, "Description": "Fan", "Qty": 1, "Amount": "3,000"}]}
+```
+
+Run `docx_fields` first: `row_fields` is `[["No", "Description", "Qty", "Amount"]]`
+here, and the names of the row to repeat go in `rows`.
+
 ### Placeholder names
 
 A placeholder is `{{`, a name and `}}`, written as people type it. A name is one
@@ -94,7 +119,7 @@ to 40 characters, and says whether it is in the body, a header or a footer:
 reply template.
 
 `docx_fields` returns, for example,
-`{"fields": ["customer", "total"], "item_fields": ["sku", "product", "quantity", "unit_price", "amount"]}`.
+`{"fields": ["customer", "total"], "item_fields": ["sku", "product", "quantity", "unit_price", "amount"], "row_fields": [["sku", "product", "quantity", "unit_price", "amount"]]}`.
 A row counts as the item row when it holds `sku`, `product`, `quantity`,
 `unit_price` or `amount`; `item_fields` is left out when there is no such row.
 Every placeholder of a template is in `fields` plus `item_fields`. An item name
@@ -143,8 +168,8 @@ That row is repeated once per item, in order, and each copy is filled with that
 item's values. Other rows, such as a heading row, appear once. A document can
 have only one such row, and an item placeholder outside a table row is refused.
 A `{{customer}}` or other non-item placeholder inside the item row gets its one
-value in every copy. `fill_docx` is stricter and does not repeat rows: every
-field you give it must appear in the template.
+value in every copy. `fill_docx` is stricter: every field you give it must
+appear in the template, and it repeats a row only for `rows`.
 
 The reply template is plain text. `{{name}}` is replaced by a field. A line
 with an item placeholder is repeated once per item. The template must include

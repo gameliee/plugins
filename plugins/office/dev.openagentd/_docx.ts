@@ -49,6 +49,7 @@ export function strayBraces(text: string, where: string): Error | null {
 export type Run = { open: number; start: number; end: number; attrs: Record<string, string>; name: string; text: string; split?: string };
 export type Edit = { from: number; to: number; text: string };
 export type Fields = Record<string, string>;
+export type Values = Record<string, string | number>;
 export type Match = { s: number; e: number; name: string };
 type Paragraph = { runs: Run[]; tracked: boolean; marks: string; breaks: number[]; rows: number[]; matches: Match[] };
 
@@ -62,18 +63,19 @@ type Fill = {
   rowUsed: Set<string>;
   missing: Set<string>;
   itemRows: number;
+  rowLists: string[][]; // when scanning: the names in each table row that holds placeholders
 };
 
-// The same fields with their names in composed form. Two names that differ only in how an accent
-// is stored are one name, and are refused.
-export function composeNames(fields: Fields): Fields {
+// The same fields with their names in composed form and numbers as text. Two names that differ only
+// in how an accent is stored are one name, and are refused.
+export function composeNames(fields: Values): Fields {
   const out: Fields = {};
   const given = new Map<string, string>();
   for (const [name, value] of Object.entries(fields)) {
     const composed = name.normalize("NFC");
     if (given.has(composed)) throw new Error(`The field names ${quoted(given.get(composed)!)} and ${quoted(name)} are the same name; only the way an accent is stored differs. Give it once.`);
     given.set(composed, name);
-    out[composed] = value;
+    out[composed] = typeof value === "number" && Number.isFinite(value) ? String(value) : value as string;
   }
   return out;
 }
@@ -81,7 +83,7 @@ export function composeNames(fields: Fields): Fields {
 export function checkFields(fields: Record<string, string>): void {
   for (const [name, value] of Object.entries(fields)) {
     if (placeholderName(name) !== name) throw new Error(`The field name ${quoted(name)} is not valid. Use letters, digits, spaces, _ or -, such as contact_name.`);
-    if (typeof value !== "string") throw new Error(`The value for field "${name}" must be text.`);
+    if (typeof value !== "string") throw new Error(`The value for field "${name}" must be text or a number.`);
     if (value.trim() === "") throw new Error(`The value for field "${name}" is empty. Fill it in and try again.`);
     if (value.length > MAX_VALUE) throw new Error(`The value for field "${name}" is longer than ${MAX_VALUE} characters.`);
     // A line break (\n) is allowed. It becomes a line break in the document.
@@ -212,13 +214,24 @@ function fillPart(xml: string, fill: Fill, label: string): string {
     if (!item) continue;
     if (!paragraph.rows.length) {
       if (scan) continue;
-      throw new Error(`The item field {{${item.name}}} in ${label} is not in a table row. Put the item fields (${[...itemNames].map(n => `{{${n}}}`).join(", ")}) in one table row of the template; that row is repeated for each item.`);
+      throw new Error(`The row field {{${item.name}}} in ${label} is not in a table row. Put the row fields (${[...itemNames].map(n => `{{${n}}}`).join(", ")}) in one table row of the template; that row is repeated for each entry of the list.`);
     }
     itemRows.add(paragraph.rows[paragraph.rows.length - 1]);
   }
   fill.itemRows += itemRows.size;
   if (fill.itemRows > 1 && !scan) {
-    throw new Error("The template has more than one table row with item fields. Keep the item fields in one table row; it is repeated for each item.");
+    throw new Error("The template has more than one table row with row fields. Keep the row fields in one table row; it is repeated for each entry of the list.");
+  }
+
+  if (scan) {
+    const byRow = new Map<number, Set<string>>();
+    for (const { rows: at, matches } of found) {
+      if (!at.length) continue;
+      const names = byRow.get(at[at.length - 1]) ?? new Set<string>();
+      for (const m of matches) names.add(m.name);
+      byRow.set(at[at.length - 1], names);
+    }
+    for (const [, names] of [...byRow].sort((a, b) => a[0] - b[0])) fill.rowLists.push([...names]);
   }
 
   const edits: Edit[] = [];
@@ -304,21 +317,38 @@ function walk(bytes: Uint8Array, fill: Fill): Map<string, Uint8Array> {
   return out;
 }
 
+const MAX_ROWS = 1000;
+
+// The values of the rows of a list: 1 to 1,000 objects, each with the same names. Every name is checked
+// like a field.
+function checkRows(given: unknown): Fields[] {
+  if (!Array.isArray(given) || given.length < 1 || given.length > MAX_ROWS) throw new Error(`Give rows as a list of objects, 1 to ${MAX_ROWS.toLocaleString("en-US")} of them.`);
+  const rows = given.map((row: unknown, i) => {
+    if (typeof row !== "object" || row === null || Array.isArray(row)) throw new Error(`Row ${i + 1} must be an object of names and values.`);
+    return composeNames(row as Values);
+  });
+  const names = Object.keys(rows[0]);
+  if (!names.length) throw new Error("Row 1 has no names. Give each row the names of the placeholders in the table row.");
+  const differs = rows.findIndex(row => Object.keys(row).length !== names.length || names.some(name => !Object.hasOwn(row, name)));
+  if (differs > 0) throw new Error(`Row ${differs + 1} has different names from row 1. Every row needs the same names: ${names.join(", ")}.`);
+  rows.forEach(checkFields);
+  return rows;
+}
+
 // By default every field must appear in the template. `required` names the only fields that must,
-// outside the item row; the others may go unused.
-// `items` gives one set of values per item. The table row that holds an item placeholder is
-// repeated for each of them, in order.
-export function fillDocx(bytes: Uint8Array, given: Fields, options: { required?: string[]; items?: Fields[] } = {}): Uint8Array {
+// outside the repeated row; the others may go unused.
+// `items` gives one set of values per entry of a list. The table row that holds one of their names is
+// repeated for each of them, in order, and is filled from it. A name is in `given` or in `items`, not both.
+export function fillDocx(bytes: Uint8Array, given: Values, options: { required?: string[]; items?: Values[] } = {}): Uint8Array {
   const fields = composeNames(given);
   checkFields(fields);
-  const items = options.items?.map(composeNames) ?? null;
-  if (items) {
-    if (!items.length) throw new Error("Give at least one item to repeat in the table row.");
-    items.forEach(checkFields);
-  }
+  const items = options.items === undefined ? null : checkRows(options.items);
+  const itemNames = items ? Object.keys(items[0]) : [];
+  const both = itemNames.find(name => Object.hasOwn(fields, name));
+  if (both !== undefined) throw new Error(`"${both}" is in both fields and rows. Give it in one of them.`);
   const fill: Fill = {
-    scan: false, fields, items, itemNames: new Set(items ? Object.keys(items[0]) : []),
-    used: new Set(), rowUsed: new Set(), missing: new Set(), itemRows: 0,
+    scan: false, fields, items, itemNames: new Set(itemNames),
+    used: new Set(), rowUsed: new Set(), missing: new Set(), itemRows: 0, rowLists: [],
   };
   const out = walk(bytes, fill);
   for (const name of options.required ?? []) {
@@ -330,17 +360,26 @@ export function fillDocx(bytes: Uint8Array, given: Fields, options: { required?:
   if (unused.length) {
     throw new Error(`These fields have no placeholder in the template: ${unused.join(", ")}. Add the placeholder or remove the field.`);
   }
+  const unusedRows = options.required ? [] : itemNames.filter(name => !fill.rowUsed.has(name));
+  if (unusedRows.length) {
+    throw new Error(`These row names have no placeholder in the template: ${unusedRows.join(", ")}. Add the placeholder or remove the name.`);
+  }
   return pack(out);
 }
 
 // The placeholder names of a template, each once, in the order they first appear: `fields` outside
 // the item row, `item_fields` inside it. A row is the item row when it holds one of `itemNames`.
+// `row_fields` has the names in each table row that holds placeholders, in document order.
 // The same templates are refused as when filling, except that item names outside a table row are
 // ordinary fields here.
-export function docxFields(bytes: Uint8Array, itemNames: string[]): { fields: string[]; item_fields?: string[] } {
-  const fill: Fill = { scan: true, fields: {}, items: [{}], itemNames: new Set(itemNames), used: new Set(), rowUsed: new Set(), missing: new Set(), itemRows: 0 };
+export function docxFields(bytes: Uint8Array, itemNames: string[]): { fields: string[]; item_fields?: string[]; row_fields?: string[][] } {
+  const fill: Fill = { scan: true, fields: {}, items: [{}], itemNames: new Set(itemNames), used: new Set(), rowUsed: new Set(), missing: new Set(), itemRows: 0, rowLists: [] };
   walk(bytes, fill);
-  return fill.itemRows ? { fields: [...fill.used], item_fields: [...fill.rowUsed] } : { fields: [...fill.used] };
+  return {
+    fields: [...fill.used],
+    ...(fill.itemRows && { item_fields: [...fill.rowUsed] }),
+    ...(fill.rowLists.length && { row_fields: fill.rowLists }),
+  };
 }
 
 export const MAX_TEXT = 200000;
