@@ -20,9 +20,11 @@ const OLD_FORMATS: Record<string, { old: string; kind: string; apps: string }> =
   pptx: { old: "ppt", kind: "PowerPoint", apps: "PowerPoint or Keynote" },
 };
 
-function checkPath(path: string, extensions: string[], existing = false) {
-  if (typeof path !== "string" || /[\\:\x00-\x1f]/.test(path) || path.startsWith("~") ||
-      path.split("/").some(part => !part || /[. ]$/.test(part) || /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(part))) {
+// The path in composed form (NFC), or an error. Control and invisible format characters (such as a
+// right-to-left override) are refused anywhere, and so are the .git and .openagentd folders.
+function checkPath(path: string, extensions: string[], existing = false): string {
+  if (typeof path !== "string" || path.length > 1024 || /[\\:\p{Cc}\p{Cf}]/u.test(path) || path.startsWith("~") ||
+      (path = path.normalize("NFC")).split("/").some(part => !part || /[. ]$/.test(part) || /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(part) || /^\.(git|openagentd)$/i.test(part))) {
     throw new Error("Choose a path inside this workspace, using / between folders and no .. segments.");
   }
   if (!extensions.some(ext => path.toLowerCase().endsWith(`.${ext}`))) {
@@ -34,18 +36,23 @@ function checkPath(path: string, extensions: string[], existing = false) {
     }
     throw new Error(choose);
   }
+  return path;
 }
 
-function newFile(files: WorkspaceFiles, path: string, extension: string) {
-  checkPath(path, [extension]);
+// Host errors are not passed on: they may hold absolute paths of the machine.
+function newFile(files: WorkspaceFiles, given: string, extension: string) {
+  const path = checkPath(given, [extension]);
+  const unsaved = () => new Error(`Could not save ${path}. Check that its folder is in this workspace and can be written to, then try again.`);
   function check() {
-    if (files.exists(path)) throw new Error(`${path} already exists. Choose a new filename.`);
+    let exists: boolean;
+    try { exists = files.exists(path); } catch { throw unsaved(); }
+    if (exists) throw new Error(`${path} already exists. Choose a new filename.`);
   }
   check();
   return (contents: Uint8Array | string) => {
     // Recheck after processing. The host doesn't yet offer atomic create-only writes.
     check();
-    return files.write(path, contents).path;
+    try { return files.write(path, contents).path; } catch { throw unsaved(); }
   };
 }
 
@@ -61,7 +68,7 @@ const input = (properties: Record<string, unknown>, required: string[]) =>
 // of a long job (see _job.ts).
 export function makeTools(decodeBase64: (s: string) => Uint8Array, newPause: () => () => Promise<void> = () => () => Promise.resolve()): ToolDef[] {
   function read(files: WorkspaceFiles, path: string, ...extensions: string[]) {
-    checkPath(path, extensions, true);
+    path = checkPath(path, extensions, true);
     const encoded = files.read(path, { encoding: "base64" });
     const padding = encoded.endsWith("==") ? 2 : encoded.endsWith("=") ? 1 : 0;
     if (encoded.length * 3 / 4 - padding > limit) throw new Error(`${path} exceeds 10 MiB. Choose a smaller file.`);
@@ -317,7 +324,7 @@ export function makeTools(decodeBase64: (s: string) => Uint8Array, newPause: () 
       try {
         return JSON.stringify({ output: document, reply: saveReply(result.reply!) });
       } catch (error) {
-        throw new Error(`Saved ${document}, but could not save the draft reply: ${String(error)}`);
+        throw new Error(`Saved ${document}, but could not save the draft reply: ${error instanceof Error ? error.message : "it could not be written."}`);
       }
     },
   }];

@@ -2,6 +2,7 @@
 // without the limit and a few milliseconds with it, so the bounds are generous.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { crc32, deflateRawSync } from 'node:zlib'
 import { pack, unpack } from '../dev.openagentd/_archive.ts'
 import { apply, docxText, fillDocx } from '../dev.openagentd/_docx.ts'
 import { chartData, chartsOf } from '../dev.openagentd/_chart.ts'
@@ -132,4 +133,35 @@ test('a CSV cell too large for a spreadsheet gets a clear message, and quotes st
   assert.throws(() => csv('a\n"b"c\n'), /Check the quotes in CSV row 2/)
   assert.deepEqual(csv('"say ""hi""",x\r\n"two\nlines",y\r\n,\nx,\n'), [['say "hi"', 'x'], ['two\nlines', 'y'], ['', ''], ['x', '']])
   assert.deepEqual(csv('a,b,'), [['a', 'b', '']])
+})
+
+// A ZIP with one deflated part, built here so that it can hold more than pack allows.
+function archive(name, data) {
+  const payload = deflateRawSync(data), filename = Buffer.from(name)
+  const local = Buffer.alloc(30), central = Buffer.alloc(46), end = Buffer.alloc(22)
+  local.writeUInt32LE(0x04034b50); local[4] = 20; local[8] = 8
+  local.writeUInt32LE(crc32(data), 14); local.writeUInt32LE(payload.length, 18); local.writeUInt32LE(data.length, 22); local.writeUInt16LE(filename.length, 26)
+  central.writeUInt32LE(0x02014b50); local.copy(central, 6, 4, 30)
+  const body = Buffer.concat([local, filename, payload])
+  end.writeUInt32LE(0x06054b50); end[8] = end[10] = 1
+  end.writeUInt32LE(central.length + filename.length, 12); end.writeUInt32LE(body.length, 16)
+  return new Uint8Array(Buffer.concat([body, central, filename, end]))
+}
+
+test('a package expands to at most 16 MiB, and a relationship list to at most 8 MiB', () => {
+  const MiB = 1 << 20
+  assert.equal(unpack(archive('a.bin', Buffer.alloc(15 * MiB))).get('a.bin').length, 15 * MiB)
+  assert.throws(() => unpack(archive('a.bin', Buffer.alloc(17 * MiB))), /16 MiB/)
+  const rels = n => archive('_rels/.rels', Buffer.from(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${' '.repeat(n)}</Relationships>`))
+  assert.equal(unpack(rels(MiB)).size, 1)
+  assert.throws(() => unpack(rels(9 * MiB)), /Office file/)
+  assert.throws(() => unpack(archive('[Content_Types].xml', Buffer.alloc(9 * MiB, ' '))), /Office file/)
+})
+
+test('a sheet of 12,000 rows and about 5 MB still round-trips and reads from its end', () => {
+  const rows = Array.from({ length: 12000 }, (_, i) => Array.from({ length: 8 }, (_, c) => c === 0 ? i + 1 : `text ${i} ${c} ${'x'.repeat(30)}`))
+  const file = workbook([{ name: 'S', rows }])
+  assert.ok(unpack(file).get('xl/worksheets/sheet1.xml').length > 4 << 20)
+  assert.deepEqual(readRows(file, 'xlsx', { start: 11999, count: 2 }).map(r => r[0]), [11999, 12000])
+  assert.equal(readRows(file, 'xlsx', { count: 5000 }).length, 5000)
 })

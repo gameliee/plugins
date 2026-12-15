@@ -368,10 +368,14 @@ Not preserved or not supported:
 ## Limits
 
 - Paths must be relative to the workspace: no absolute paths, `..`, backslashes
-  or empty parts.
+  or empty parts, no control or invisible characters, no `.git` or `.openagentd`
+  folder, and at most 1,024 characters. Names are used in composed form (NFC).
 - File types are checked by extension: `.xlsx`, `.csv`, `.docx`, `.pptx`, `.txt`.
-- At most 10 MiB per input file, and at most 5,000 rows per `read_rows` (`summarize_rows` reads them all). Empty rows at
-  the end of a sheet are not counted and not returned.
+- At most 10 MiB per input file, expanding to at most 16 MiB in all, and at most
+  5,000 rows per `read_rows`
+  (`summarize_rows` reads them all). The relationship lists and content types of an Office file
+  (a few KiB in practice) may not exceed 8 MiB each. Empty rows at the end of a
+  sheet are not counted and not returned.
 - A number in a spreadsheet with more than 15 digits before the decimal point is
   refused. Store long codes as text.
 - A CSV cell of more than 32,767 characters (Excel's own limit) is refused with a
@@ -396,8 +400,9 @@ Every tool checks all paths and refuses to continue if an output already
 exists, before it does any work. It checks again just before each write. If
 anything fails, nothing is written. The one exception: `quotation` writes the
 document first and the reply second. If the reply cannot be saved, the message
-says the document was saved; choose a new reply name and run it again with a new
-document name, or write the reply by hand.
+says the document was saved and why in plain words (the message of the machine
+is not repeated, as it can hold folder names); choose a new reply name and run it
+again with a new document name, or write the reply by hand.
 
 - "already exists": choose a new output name. Nothing was changed.
 - "Choose a path inside this workspace": use a relative path with `/`.

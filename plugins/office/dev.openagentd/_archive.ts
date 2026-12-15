@@ -4,7 +4,9 @@ import { finish, SLICE_BYTES, type Job } from './_job.ts';
 import { decode, encode, parse } from './_xml.ts';
 
 const MAX_ZIP = 10 << 20;
-const MAX_EXPANDED = 32 << 20;
+const MAX_EXPANDED = 16 << 20;
+// The relationship and content type lists of a real file are a few KiB; they are parsed in full to look for macros.
+const MAX_METADATA = 8 << 20;
 const MAX_PARTS = 1024;
 const LARGE_PART = 512 << 10;
 const LOCAL = 0x04034b50, CENTRAL = 0x02014b50, END = 0x06054b50;
@@ -17,7 +19,7 @@ export function check(ok: boolean): asserts ok {
 const OLE_HEADER = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
 
 function limit(total: number) {
-  if (total > MAX_EXPANDED) throw Error('This file expands beyond 32 MiB. Try a smaller copy.');
+  if (total > MAX_EXPANDED) throw Error('This file expands beyond 16 MiB. Try a smaller copy.');
 }
 
 // Four tables for the checksum, which takes four bytes per step.
@@ -52,6 +54,7 @@ function validateName(name: string, seen: Set<string>) {
 
 function validateMetadata(name: string, data: Uint8Array) {
   if (!/^(?:\[content_types\]\.xml|.*\.rels)$/i.test(name)) return;
+  check(data.length <= MAX_METADATA);
   parse(decode(data), {
     open(_, attrs) {
       if (/macroenabled|vbaproject|vbadata|macrosheet|activex/i.test(`${attrs.ContentType} ${attrs.Type}`)) macro();

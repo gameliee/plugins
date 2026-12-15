@@ -74,7 +74,7 @@ test('stop expansion even when the size in both ZIP headers is forged', () => {
   assert.throws(() => inflateSync(deflateRawSync(data), { out: new Uint8Array(2) }), /expansion/);
   assert.throws(() => unpack(archive('a', data, { size: 0xffffffff })), /large|limit|MiB/);
   assert.throws(() => unpack(new Uint8Array(10 * 1024 * 1024 + 1)), /10 MiB/);
-  assert.throws(() => pack(new Map(Array.from({ length: 33 }, (_, i) => [String(i), data]))), /32 MiB/);
+  assert.throws(() => pack(new Map(Array.from({ length: 17 }, (_, i) => [String(i), data]))), /16 MiB/);
 });
 
 function split(zip) {
