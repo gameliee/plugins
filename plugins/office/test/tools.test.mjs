@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { makeTools } from "../dev.openagentd/_tools.ts";
 import { unpack } from "../dev.openagentd/_archive.ts";
 import { decode } from "../dev.openagentd/_xml.ts";
-import { chart, chartFrame, docx, docxBody, pptx, ser, shape, workbook } from "./files.mjs";
+import { chart, chartFrame, docx, docxBody, pptx, ser, shape, wordText, workbook } from "./files.mjs";
 
 function workspace(initial = {}) {
   const data = new Map(Object.entries(initial));
@@ -318,7 +318,7 @@ test("fill_docx repeats the table row that holds the names of `rows`, and takes 
     template: "inv.docx", output: "out.docx", fields: { number: 7 },
     rows: [{ No: 1, Description: "Đèn", Qty: 2, Amount: "2,000" }, { No: 2, Description: "Quạt", Qty: 1, Amount: "3,000" }],
   })), { output: "out.docx" });
-  assert.equal(decode(unpack(data.get("out.docx")).get("word/document.xml")).replace(/<[^>]+>/g, ""), "Invoice 7NoDescriptionQtyAmount1Đèn22,0002Quạt13,000");
+  assert.equal(wordText(decode(unpack(data.get("out.docx")).get("word/document.xml"))), "Invoice 7NoDescriptionQtyAmount1Đèn22,0002Quạt13,000");
   // Without rows, nothing is repeated.
   call("fill_docx", { template: "inv.docx", output: "plain.docx", fields: { number: 7, No: 1, Description: "a", Qty: 2, Amount: 3 } });
   assert.equal(decode(unpack(data.get("plain.docx")).get("word/document.xml")).match(/<w:tr>/g).length, 2);

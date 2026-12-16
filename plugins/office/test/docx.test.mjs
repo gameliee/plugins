@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { decode, encode, escape, parse } from '../dev.openagentd/_xml.ts'
 import { docxFields, docxText, fillDocx } from '../dev.openagentd/_docx.ts'
 import { pack, unpack } from '../dev.openagentd/_archive.ts'
-import { chart, docxCharts, ser, wordChart } from './files.mjs'
+import { chart, docxCharts, ser, wordChart, wordText } from './files.mjs'
 
 test('Office reads UTF-8 exactly and refuses malformed text', () => {
   const text = 'Đơn hàng 🎁 Âu Cơ\n' + '😀'.repeat(4097)
@@ -120,11 +120,11 @@ test('fills the demo template', async () => {
   const { readFileSync } = await import('node:fs')
   const demo = new Uint8Array(readFileSync(new URL('../demo/template.docx', import.meta.url)))
   const xml = Array.from(unpack(demo)).filter(([p]) => /^word\/(document|header|footer)/.test(p)).map(([, b]) => decode(b)).join('')
-  const names = [...new Set([...xml.replace(/<[^>]+>/g, '').matchAll(/\{\{([a-z_][a-z0-9_]*)\}\}/g)].map(m => m[1]))]
+  const names = [...new Set([...wordText(xml).matchAll(/\{\{([a-z_][a-z0-9_]*)\}\}/g)].map(m => m[1]))]
   assert.ok(names.length > 0)
   const fields = Object.fromEntries(names.map(n => [n, `Value ${n}`]))
   const out = unpack(fillDocx(demo, fields))
-  const text = [...out].filter(([p]) => /^word\/(document|header|footer)/.test(p)).map(([, b]) => decode(b).replace(/<[^>]+>/g, '')).join('')
+  const text = [...out].filter(([p]) => /^word\/(document|header|footer)/.test(p)).map(([, b]) => wordText(decode(b))).join('')
   assert.ok(!text.includes('{{'))
   for (const n of names) assert.ok(text.includes(`Value ${n}`))
 })
@@ -215,7 +215,7 @@ test('the table row with item placeholders is repeated once per item, in order, 
     para('Total {{total}}')
   const out = bodyOf(fillDocx(template(body), globals, quoteOptions))
   const copy = ({ sku, product, quantity, unit_price, amount }) => {
-    const esc = s => s.replace('&', '&amp;')
+    const esc = s => s.replaceAll('&', '&amp;')
     return `<w:tr><w:trPr><w:cantSplit/></w:trPr><w:tc><w:p><w:r><w:t>${sku}</w:t></w:r><w:r><w:t></w:t></w:r></w:p></w:tc>` +
       cell(`${esc(product)} x${quantity} @ ${unit_price}`) + cell(amount) + '</w:tr>'
   }
@@ -645,7 +645,7 @@ test('a comment with the text NFC-normalised and the author kept', () => {
 })
 
 // Placeholders as people type them: spaces inside the braces, capitals, spaces and hyphens in names.
-const bodyText = docx => bodyOf(docx).replace(/<[^>]+>/g, '')
+const bodyText = docx => wordText(bodyOf(docx))
 
 test('fills placeholders as people type them: padded, capitalised, with spaces or underscores', () => {
   const body = para('{{ Date }} | {{contact name}} | {{Order_ID}} | {{ship_date}} | {{ part-no }}')

@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { makeTools } from '../dev.openagentd/_tools.ts'
 import { unpack } from '../dev.openagentd/_archive.ts'
+import { wordText } from './files.mjs'
 
 const demo = new URL('../demo/', import.meta.url).pathname
 const tool = makeTools(s => new Uint8Array(Buffer.from(s, 'base64'))).find(t => t.name === 'quotation')
@@ -36,7 +37,7 @@ for (const prices of ['demo/prices.csv', 'demo/prices.xlsx']) {
       const result = JSON.parse(run({ prices }))
       assert.deepEqual(result, { output: 'out/quote.docx', reply: 'out/reply.txt' })
       const xml = Buffer.from(unpack(readFileSync(join(root, 'out/quote.docx'))).get('word/document.xml')).toString()
-      const rows = [...xml.matchAll(/<w:tr>.*?<\/w:tr>/gs)].map(m => m[0].replace(/<[^>]+>/g, ''))
+      const rows = [...xml.matchAll(/<w:tr>.*?<\/w:tr>/gs)].map(m => wordText(m[0]))
       assert.equal(rows.length, 4)
       assert.deepEqual(rows.slice(1), [
         'DEN-01Bamboo desk lamp12425,0005,100,000',
@@ -57,7 +58,7 @@ for (const prices of ['demo/prices.csv', 'demo/prices.xlsx']) {
 test('the demo names the currency only through {{currency}}', () => {
   const xml = Buffer.from(unpack(readFileSync(join(demo, 'template.docx'))).get('word/document.xml')).toString()
   assert.ok(!/VND/.test(xml) && !/VND/.test(readFileSync(join(demo, 'reply-template.txt'), 'utf8')))
-  assert.ok(xml.replace(/<[^>]+>/g, '').includes('{{currency}}'))
+  assert.ok(wordText(xml).includes('{{currency}}'))
   const { root, run } = workspace()
   try {
     run({ prices: 'demo/prices.csv', currency: 'USD' })

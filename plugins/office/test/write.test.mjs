@@ -96,7 +96,8 @@ test('accepts the allowed formula syntax, tidied: capitals, no spaces, no leadin
   const sheets = [{ name: 'Data', rows: [['x', ...Object.keys(cases).map(formula => ({ formula }))]] },
     { name: 'Order list', rows: [[1]] }, { name: "It's", rows: [[1]] }]
   const parts = unpack(writeXlsx(sheets))
-  const written = [...text(parts, 'xl/worksheets/sheet1.xml').matchAll(/<f>(.*?)<\/f>/g)].map(m => m[1].replaceAll('&amp;', '&').replaceAll('&quot;', '"').replaceAll('&gt;', '>').replaceAll('&lt;', '<').replaceAll('&apos;', "'"))
+  const entities = { amp: '&', quot: '"', gt: '>', lt: '<', apos: "'" }
+  const written = [...text(parts, 'xl/worksheets/sheet1.xml').matchAll(/<f>(.*?)<\/f>/g)].map(m => m[1].replace(/&(amp|quot|gt|lt|apos);/g, (_, name) => entities[name]))
   assert.deepEqual(written, Object.values(cases))
 })
 

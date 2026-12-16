@@ -34,6 +34,9 @@ export function workbook(sheets) {
 
 const ns = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
 
+// The text of every <w:t> run in this WordprocessingML, joined, with entities left as written.
+export const wordText = xml => [...xml.matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/g)].map(m => m[1]).join('')
+
 // A DOCX whose body holds one paragraph per text.
 export const docx = (...paragraphs) => docxBody(paragraphs.map(text => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`).join(''))
 
