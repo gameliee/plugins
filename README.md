@@ -95,22 +95,45 @@ has the steps.
   the source's main branch, so it stays fetchable.
 - `sha256`: the plugin's fingerprint (`agentd-plugin-tree-v1`) at that commit.
   `agentd plugin check <folder>` prints it as `sha256 (marketplace)`.
+- `min_app`: the oldest app version that shows the plugin. When `plugin.json`
+  names app versions in `extensions["dev.openagentd"].engines.openagentd`
+  (like `">=4.1.0 <5"`), `min_app` is required and must be inside that range.
+  A plugin that uses `contributes.keybindings` or `contributes.themes` needs
+  `min_app` 4.1.0 or newer (the table is `FEATURE_SINCE` in
+  `marketplace/tool/versions.ts`). `make marketplace-plugins` checks both.
 
 The app installs a plugin with
 `agentd plugin add <source> --path <path> --rev <rev> --sha256 <sha256>`, which
 refuses any other files, and shows the user what the plugin adds first.
 
+The built plugins list gives each entry one more field, `adds`, which the
+build reads from the plugin's files at its pin (never write it in an entry):
+
+```json
+"adds": {"commands": 0, "panels": 0, "statusItems": 0, "keybindings": 0,
+         "themes": 0, "tools": 2, "skills": 1, "mcpServers": 0,
+         "settings": true, "permissions": ["credentials", "net", "workspace"]}
+```
+
+- The numbers count what `plugin.json` contributes, the tools its code
+  defines, its skill folders and the servers in its `mcp.json`. Tools are
+  found by pattern in the code, so read the number as a guide.
+- `settings`: whether it has a settings page.
+- `permissions`: the names of the permissions `plugin.json` asks for, without
+  their values; the app shows the values before it installs.
+
 ### Checks
 
 ```bash
-make marketplace          # build marketplace/dist/ from the entries, to look at
+make marketplace          # build marketplace/dist/ from the entries, to look at (fetches each plugin for `adds`)
 make marketplace-check    # every rule above
 make marketplace-plugins  # fetch each plugin at its rev; its manifest name and fingerprint must match
 make marketplace-connect  # test-connect each connector, as its auth says it behaves
 ```
 
 Pull requests run the last three (the connector test only when a connector changed),
-and summarize each changed entry for the reviewer.
+and summarize each changed entry for the reviewer. A pull request that changes
+a first-party plugin also runs the first-party gate (see CONTRIBUTING.md).
 Every Monday the last two run again on their own (`.github/workflows/weekly.yml`),
 and a failure opens an issue.
 An id is used once, and `order.json` names only ids that have an entry, each once.
