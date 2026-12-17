@@ -7,15 +7,16 @@ import { parseOverrides, wireFor, type Wire } from "./wire.ts";
 
 const PROVIDER_ID = "omniroute", BASE_URL_FIELD = "OMNIROUTE_BASE_URL", API_KEY_FIELD = "OMNIROUTE_API_KEY", DEFAULT_BASE_URL = "http://localhost:20128", CACHE_FILE = "catalog.json";
 type Settings = Record<string, unknown>;
+type CredStore = { get(name: string, dflt?: string): string };
 const str = (s: Settings, key: string, dflt = ""): string => { const v = s[key]; return typeof v === "string" && v.trim() !== "" ? v.trim() : dflt; };
 const int = (s: Settings, key: string, dflt: number): number => { const n = Number(str(s, key, "")); return Number.isFinite(n) && n >= 0 ? n : dflt; };
-const baseUrlOf = (store: { get(name: string, dflt?: string): string }): string => normalizeBaseUrl(store.get(BASE_URL_FIELD, "")) || DEFAULT_BASE_URL;
-function apiKeyOf(store: { get(name: string, dflt?: string): string }): string {
+const baseUrlOf = (store: CredStore): string => normalizeBaseUrl(store.get(BASE_URL_FIELD, "")) || DEFAULT_BASE_URL;
+function apiKeyOf(store: CredStore): string {
   const key = store.get(API_KEY_FIELD, "").trim();
   if (!key) throw new ValueError("No OmniRoute API key is saved. Add one under Settings → Models → OmniRoute (make one in the OmniRoute dashboard under API Keys).");
   return key;
 }
-const ownStore = () => credentialStore(PROVIDER_ID);
+const ownStore = (): CredStore => credentialStore(PROVIDER_ID);
 function scopeOf(s: Settings): Scope {
   const kind = str(s, "catalog_kind", "chat"), minContext = int(s, "catalog_min_context", 0);
   return { allow: splitList(s.model_allow), deny: splitList(s.model_deny), kind: kind === "all" ? undefined : KINDS.includes(kind) ? kind : "chat", capabilities: splitList(s.catalog_capabilities).filter((c) => CAPABILITIES.includes(c)), minContext: minContext > 0 ? minContext : undefined, prefix: str(s, "catalog_prefix", "alias") };
@@ -40,9 +41,9 @@ function writeCache(cache: CachedCatalog): void {
 }
 let catalogCache: CachedCatalog | null = readCache(), refreshing = false;
 const cachedModels = (): ModelEntry[] => catalogCache?.models ?? [];
-interface Call { path: string; method?: string; json?: unknown; timeout?: number; allowRefusal?: boolean; }
-async function gateway({ path, method = "GET", json, timeout = 60_000, allowRefusal = false }: Call): Promise<any> {
-  const store = ownStore(), base = baseUrlOf(store), key = apiKeyOf(store);
+interface Call { path: string; method?: string; json?: unknown; timeout?: number; allowRefusal?: boolean; credentials?: CredStore; }
+async function gateway({ path, method = "GET", json, timeout = 60_000, allowRefusal = false, credentials }: Call): Promise<any> {
+  const store = credentials ?? ownStore(), base = baseUrlOf(store), key = apiKeyOf(store);
   const res = await fetch(`${base}${path}`, { method, headers: { Authorization: `Bearer ${key}`, Accept: "application/json" }, ...(json === undefined ? {} : { json }), timeout });
   const text = await res.text(); let body: any = null;
   try { body = text ? JSON.parse(text) : null; } catch { body = null; }
@@ -57,12 +58,12 @@ function callError(e: unknown): string {
   const message = (e as Error)?.message ?? String(e);
   return (e as any)?.permission === "net" ? `Error: this plugin may not reach ${gatewayHost()}. Check that the gateway URL is reachable and that permissions.net in plugins/omniroute/plugin.json allows it.` : `Error: ${message}`;
 }
-async function fetchCatalog(s: Settings): Promise<ModelEntry[]> {
-  const scope = scopeOf(s), query = catalogQuery(scope), body = await gateway({ path: `/v1/models${query ? `?${query}` : ""}` });
+async function fetchCatalog(s: Settings, credentials?: CredStore): Promise<ModelEntry[]> {
+  const scope = scopeOf(s), query = catalogQuery(scope), body = await gateway({ path: `/v1/models${query ? `?${query}` : ""}`, credentials });
   return scopeModels(parseCatalog(body), scope);
 }
-async function refreshCatalog(s: Settings): Promise<ModelEntry[]> {
-  const models = await fetchCatalog(s);
+async function refreshCatalog(s: Settings, credentials?: CredStore): Promise<ModelEntry[]> {
+  const models = await fetchCatalog(s, credentials);
   catalogCache = cacheOf(models, str(s, "catalog_prefix", "alias"), Date.now());
   writeCache(catalogCache); return models;
 }
@@ -92,15 +93,15 @@ const provider = {
     const opts = { baseUrl: base, apiKey, model, headers, timeoutMs };
     return { base: "http" as const, costModelId: `${PROVIDER_ID}:${model}`, request: (call: ModelCall) => buildRequest(call, opts), streamParser: () => ({ event: (data: any) => parseStreamEvent(data) }), parseResponse: (data: any) => parseResponse(data), onError(err: HttpErrorInfo) { const mapped = mapError(err, model); log.debug(`omniroute: ${err.status} on ${err.url} (${mapped.kind})`); throw new ValueError(mapped.message); } };
   },
-  async discoverModels(_credentials: any) {
+  async discoverModels(credentials?: CredStore) {
     const s = settings();
-    try { return (await refreshCatalog(s)).map((m) => m.id); } catch (e) {
+    try { return (await refreshCatalog(s, credentials)).map((m) => m.id); } catch (e) {
       log.warn(`omniroute: listing models failed (${(e as Error)?.message ?? e})`);
-      const cached = cachedModels(); if (cached.length) return cached.map((m) => m.id); throw e;
+      throw e;
     }
   },
-  async getUsage() {
-    const body = await gateway({ path: "/api/usage/om-usage?format=json", allowRefusal: true }), refusal = usageRefusal(body);
+  async getUsage(credentials?: CredStore) {
+    const body = await gateway({ path: "/api/usage/om-usage?format=json", allowRefusal: true, credentials }), refusal = usageRefusal(body);
     if (refusal) throw new ValueError(`OmniRoute usage is not available: ${refusal} Turn on 'allowUsageCommand' for this key in the OmniRoute dashboard.`);
     return parseUsage(body);
   },
