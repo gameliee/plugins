@@ -12,6 +12,7 @@ test: check
 	node --test "shared/*.test.mjs" "plugins/*/test/*.test.mjs"
 	cd plugins/media-generation && bun test
 	cd plugins/secret-scrubber && bun test
+	cd plugins/omniroute && bun test
 	cd marketplace && bun test
 
 # The marketplace lists (see Marketplace in README.md): build marketplace/dist/ from the entries, to look at.

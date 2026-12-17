@@ -9,6 +9,7 @@ under `plugins/`.
 | [`claude-code`](plugins/claude-code/) | Hand coding tasks to the Claude Code CLI (`claude`) as a background command |
 | [`codex`](plugins/codex/) | Hand coding tasks to the Codex CLI (`codex`) as a background command |
 | [`antigravity`](plugins/antigravity/) | Hand coding tasks to the Antigravity CLI (`agy`) as a background command |
+| [`omniroute`](plugins/omniroute/) | The OmniRoute gateway as a provider: its model catalog with prices and context windows, web search and page extraction |
 | [`secret-scrubber`](plugins/secret-scrubber/) | Redacts credentials from tool results before the model sees them |
 | [`office`](plugins/office/) | Read, summarise and create local XLSX, CSV, DOCX and PPTX files, fill Word and PowerPoint templates and draft quotations |
 
