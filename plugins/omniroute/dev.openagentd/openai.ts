@@ -4,6 +4,26 @@ export interface ChatMessage { role: string; content?: string | null; parts?: Co
 export interface Usage { prompt_tokens: number; completion_tokens: number; total_tokens: number; cached_tokens?: number | null; thoughts_tokens?: number | null; }
 export interface Delta { role?: string | null; content?: string | null; reasoning_content?: string | null; tool_calls?: { index?: number | null; id?: string | null; function?: { name?: string | null; arguments?: string | null } | null }[] | null; }
 export interface StreamEvent { delta?: Delta; finishReason?: string | null; usage?: Usage | null; }
+export interface ToolCallState { next: number; last: number; id: string; named: boolean; }
+export const newToolCallState = (): ToolCallState => ({ next: 0, last: -1, id: "", named: false });
+function toolCallIndex(c: any, state: ToolCallState): number {
+  const id = typeof c?.id === "string" ? c.id : "", named = typeof c?.function?.name === "string" && c.function.name !== "";
+  if (Number.isFinite(c?.index)) {
+    const index = c.index as number;
+    state.last = index; state.next = Math.max(state.next, index + 1);
+    if (id) state.id = id;
+    if (named) state.named = true;
+    return index;
+  }
+  if (id && state.last >= 0 && state.id === id) { if (named) state.named = true; return state.last; }
+  if (id || state.last < 0 || (named && state.named)) {
+    const index = state.next++;
+    state.last = index; state.id = id; state.named = named;
+    return index;
+  }
+  if (named) state.named = true;
+  return state.last;
+}
 export interface ModelCall { messages: ChatMessage[]; tools: Record<string, any>[] | null; kwargs: Record<string, any>; stream: boolean; }
 export interface HttpRequest { url: string; method?: string; headers?: Record<string, string>; body: any; timeoutMs?: number | null; }
 const DROPPED_KWARGS = ["prompt_cache_key", "thinking", "stream", "model", "messages", "tools"];
@@ -63,8 +83,10 @@ export function convertUsage(u: any): Usage | null {
   if (thoughts !== undefined && thoughts !== null) usage.thoughts_tokens = n(thoughts);
   return usage;
 }
-export function parseStreamEvent(data: any): StreamEvent | null {
+export function parseStreamEvent(data: any, state: ToolCallState = newToolCallState()): StreamEvent | null {
   if (!data || typeof data !== "object") return null;
+  const frame = errorFrame(data);
+  if (frame) throw new StreamError(frame);
   const usage = convertUsage(data.usage), choice = Array.isArray(data.choices) ? data.choices[0] : undefined;
   if (!choice) return usage ? { usage } : null;
   const raw = choice.delta ?? {}, delta: Delta = {};
@@ -73,7 +95,7 @@ export function parseStreamEvent(data: any): StreamEvent | null {
   const reasoning = raw.reasoning_content ?? raw.reasoning ?? raw.thinking;
   if (typeof reasoning === "string" && reasoning !== "") delta.reasoning_content = reasoning;
   if (Array.isArray(raw.tool_calls) && raw.tool_calls.length) delta.tool_calls = raw.tool_calls.map((c: any, i: number) => ({
-    index: Number.isFinite(c?.index) ? c.index : i,
+    index: toolCallIndex(c, state),
     ...(typeof c?.id === "string" ? { id: c.id } : {}),
     function: { ...(typeof c?.function?.name === "string" ? { name: c.function.name } : {}), ...(typeof c?.function?.arguments === "string" ? { arguments: c.function.arguments } : {}) },
   }));
@@ -82,6 +104,24 @@ export function parseStreamEvent(data: any): StreamEvent | null {
   if (typeof choice.finish_reason === "string") event.finishReason = choice.finish_reason;
   if (usage) event.usage = usage;
   return Object.keys(event).length ? event : null;
+}
+export interface ErrorFrame { status: number; body: string; headers: [string, string][]; }
+const FRAME_STATUS: Record<string, number> = {
+  invalid_request_error: 400, authentication_error: 401, permission_error: 403, not_found_error: 404, model_not_found: 404,
+  request_too_large: 413, rate_limit_error: 429, api_error: 500, server_error: 500, overloaded_error: 529,
+};
+/** The HTTP status and body of an in-stream `{"error": …}` frame, or null for any other frame. */
+export function errorFrame(data: any): ErrorFrame | null {
+  if (!data || typeof data !== "object" || !data.error) return null;
+  const e = typeof data.error === "object" ? data.error : {};
+  const kind = String(e.type ?? e.code ?? "").toLowerCase(), code = String(e.code ?? "").toLowerCase();
+  const status = Number.isFinite(e.status) ? Number(e.status) : FRAME_STATUS[kind] ?? FRAME_STATUS[code] ?? 500;
+  return { status, body: JSON.stringify(data), headers: [] };
+}
+/** Thrown from `parseStreamEvent` for an in-stream error frame; the host maps `kind`/`status`/`body`/`headers` to an `HttpError`. */
+export class StreamError extends Error {
+  kind = "http"; status: number; body: string; headers: [string, string][];
+  constructor(frame: ErrorFrame) { super(`OmniRoute stream error (HTTP ${frame.status}): ${errorMessage(frame.body) || "the gateway ended the stream with an error"}`); this.status = frame.status; this.body = frame.body; this.headers = frame.headers; }
 }
 export interface AssistantMessage { role: "assistant"; content?: string | null; reasoning_content?: string | null; tool_calls?: ToolCall[] | null; }
 export function parseResponse(data: any): { message: AssistantMessage; usage?: Usage | null } {
@@ -110,9 +150,9 @@ export function mapError(err: HttpErrorInfo, model: string): MappedError {
   const detail = errorMessage(err.body), suffix = detail ? `: ${detail}` : "";
   switch (err.status) {
     case 401: case 403: return { kind: "auth", message: `OmniRoute rejected the API key${suffix}. Check Settings → Models → OmniRoute, and that the key is still active in the OmniRoute dashboard.` };
-    case 404: return { kind: "not_found", message: `OmniRoute does not serve the model '${model}'${suffix}. Run the omniroute_models tool to see what this key can reach.` };
+    case 404: return { kind: "not_found", message: model ? `OmniRoute does not serve the model '${model}'${suffix}. Run the omniroute_models tool to see what this key can reach.` : `OmniRoute returned 404${suffix}. Check the gateway URL and that the address exists.` };
     case 429: { const retry = Number(headerOf(err.headers, "retry-after")); return { kind: "rate_limit", message: `OmniRoute is rate-limited${suffix}.`, ...(Number.isFinite(retry) && retry > 0 ? { retryAfterSeconds: retry } : {}) }; }
-    case 503: return { kind: "unavailable", message: `OmniRoute had no healthy route for '${model}'${suffix}. A subscription-only combo returns this when no plan quota is left.` };
+    case 503: return { kind: "unavailable", message: `OmniRoute had no healthy route${model ? ` for '${model}'` : ""}${suffix}. A subscription-only combo returns this when no plan quota is left.` };
     default: return { kind: "http", message: `OmniRoute returned ${err.status}${suffix}` };
   }
 }

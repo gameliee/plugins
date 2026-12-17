@@ -35,12 +35,14 @@ It needs an OmniRoute server you can reach (`npm install -g omniroute`, then `om
 
 ## Permissions
 
-`net: true` — any host, so the plugin can reach whichever local or remote gateway URL you configure. No files, no commands, no environment, no workspace, and no access to any other provider's credentials.
+`net: ["localhost", "127.0.0.1"]` — the plugin's own requests (the catalogue, search, page fetch, usage and the `omniroute_sync_registry` probes) can reach a gateway on this machine only. No files, no commands, no environment, no workspace, and no access to any other provider's credentials. The manifest parser rejects IPv6 literals, so `::1` is not listed.
 
 That permission covers only the plugin's **own** requests: listing models, searching,
 fetching pages and reading usage. The conversation itself is sent by OpenAgentd. A remote
-gateway (`omniroute connect <host>`, Docker on the LAN, or a server elsewhere) works for both
-chat and the five tools.
+gateway (`omniroute connect <host>`, Docker on the LAN, or a server elsewhere) works for chat
+as it is. To let the five tools reach it too, add its host to `permissions.net` in this
+plugin's `plugin.json`, e.g. `["localhost", "127.0.0.1", "192.168.1.209"]`, and reload the
+plugin. Without that, the tools say which host they may not reach.
 
 ## Two wire formats
 
@@ -80,7 +82,13 @@ report cost. The plugin fills both in two ways:
 
 1. **Automatically**, by telling OpenAgentd which model is behind each id —
    `omniroute:cc/claude-sonnet-4-6` → `anthropic:claude-sonnet-4-6` — so the metadata it
-   already has from models.dev is reused. No configuration, no permission.
+   already has from models.dev is reused. No configuration, no permission. OpenAgentd reads
+   that alias map when it loads the plugin, so on a fresh install it is filled from the
+   cached catalogue: after the first catalogue fetch, reload the plugin (or restart
+   OpenAgentd) for those aliases to apply. Pricing and thinking levels also use the live
+   catalogue per request through `costModelId`, so they work right after the fetch. The
+   context window used for summarisation comes from the alias map, so it waits for that
+   reload or for an overlay entry.
 2. **`omniroute_sync_registry`**, for what is left: combos, custom nodes and models
    models.dev has never heard of. It reads prices from the catalogue, optionally probes
    context windows, and returns `model_registry.yaml` text for you (or the agent) to merge

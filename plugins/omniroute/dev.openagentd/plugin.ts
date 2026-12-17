@@ -1,7 +1,7 @@
-import { bundle, credentialStore, defineTool, fetch, fs, log, settings, ValueError, type Plugin } from "openagentd";
+import { bundle, credentialStore, defineTool, fetch, fs, HttpError, log, settings, ValueError, type Plugin } from "openagentd";
 import { bucketContexts, cacheOf, catalogQuery, CAPABILITIES, CONTEXT_PROBES, isStale, KINDS, type CachedCatalog, type ModelEntry, type Scope, normalizeBaseUrl, parseCache, parseCatalog, perMillion, scopeModels, splitList } from "./catalog.ts";
-import { buildRequest, mapError, parseResponse, parseStreamEvent, type HttpErrorInfo, type ModelCall } from "./openai.ts";
-import { overlayEntries, overlayYaml, registryAliases, unmappedModels } from "./registry.ts";
+import { buildRequest, mapError, newToolCallState, parseResponse, parseStreamEvent, type HttpErrorInfo, type ModelCall } from "./openai.ts";
+import { overlayEntries, overlayYaml, registryAliases, registryTarget, unmappedModels } from "./registry.ts";
 import { parseUsage, usageRefusal } from "./usage.ts";
 import { parseOverrides, wireFor, type Wire } from "./wire.ts";
 
@@ -9,7 +9,7 @@ const PROVIDER_ID = "omniroute", BASE_URL_FIELD = "OMNIROUTE_BASE_URL", API_KEY_
 type Settings = Record<string, unknown>;
 type CredStore = { get(name: string, dflt?: string): string };
 const str = (s: Settings, key: string, dflt = ""): string => { const v = s[key]; return typeof v === "string" && v.trim() !== "" ? v.trim() : dflt; };
-const int = (s: Settings, key: string, dflt: number): number => { const n = Number(str(s, key, "")); return Number.isFinite(n) && n >= 0 ? n : dflt; };
+const int = (s: Settings, key: string, dflt: number): number => { const raw = str(s, key, ""); if (raw === "") return dflt; const n = Number(raw); return Number.isFinite(n) && n >= 0 ? n : dflt; };
 const baseUrlOf = (store: CredStore): string => normalizeBaseUrl(store.get(BASE_URL_FIELD, "")) || DEFAULT_BASE_URL;
 function apiKeyOf(store: CredStore): string {
   const key = store.get(API_KEY_FIELD, "").trim();
@@ -49,14 +49,15 @@ async function gateway({ path, method = "GET", json, timeout = 60_000, allowRefu
   try { body = text ? JSON.parse(text) : null; } catch { body = null; }
   if (!res.ok) {
     if (allowRefusal && usageRefusal(body)) return body;
-    throw new Error(mapError({ status: res.status, url: path, headers: res.headers.entries(), body: text, stream: false }, "").message);
+    const headers = res.headers.entries(), mapped = mapError({ status: res.status, url: path, headers, body: text, stream: false }, "");
+    throw new HttpError(res.status, mapped.message, { body: text, headers });
   }
   return body;
 }
 function gatewayHost(): string { const base = baseUrlOf(ownStore()), m = /^[a-z]+:\/\/([^/:]+)/i.exec(base); return m ? m[1] : base; }
 function callError(e: unknown): string {
   const message = (e as Error)?.message ?? String(e);
-  return (e as any)?.permission === "net" ? `Error: this plugin may not reach ${gatewayHost()}. Check that the gateway URL is reachable and that permissions.net in plugins/omniroute/plugin.json allows it.` : `Error: ${message}`;
+  return (e as any)?.permission === "net" ? `Error: this plugin may not reach ${gatewayHost()}. The tools can only reach hosts listed in permissions.net in plugin.json (localhost and 127.0.0.1 by default). A remote gateway still works for chat, which OpenAgentd sends itself.` : `Error: ${message}`;
 }
 async function fetchCatalog(s: Settings, credentials?: CredStore): Promise<ModelEntry[]> {
   const scope = scopeOf(s), query = catalogQuery(scope), body = await gateway({ path: `/v1/models${query ? `?${query}` : ""}`, credentials });
@@ -82,6 +83,7 @@ async function probeContexts(ids: string[], s: Settings): Promise<Record<string,
 }
 const MODEL_REGISTRY_ALIASES = registryAliases(cachedModels());
 const wireOf = (model: string, s: Settings): Wire => wireFor(model, { mode: str(s, "wire", "auto"), overrides: parseOverrides(splitList(s.wire_overrides)), catalog: cachedModels() });
+const costModelOf = (model: string): string => { const entry = cachedModels().find((m) => m.id === model); return (entry && registryTarget(entry)) || `${PROVIDER_ID}:${model}`; };
 const provider = {
   id: PROVIDER_ID, label: "OmniRoute", description: "An OmniRoute gateway (local or remote): one endpoint in front of your providers, with its own routing, fallback and combos.", kind: "api_key" as const, docsUrl: "https://github.com/cheaper-inference/OmniRoute",
   credentials: [{ name: BASE_URL_FIELD, label: "Gateway URL", secret: false, required: true, placeholder: "http://localhost:20128 or http://<host>:20128" }, { name: API_KEY_FIELD, label: "API key", secret: true, required: true, placeholder: "An OmniRoute key, from its dashboard under API Keys" }],
@@ -89,9 +91,10 @@ const provider = {
   isConfigured(credentials: any) { return !!credentials.get(BASE_URL_FIELD, "").trim() && !!credentials.get(API_KEY_FIELD, "").trim(); },
   build(ctx: any) {
     const s = settings(), base = baseUrlOf(ctx.credentials), apiKey = apiKeyOf(ctx.credentials), headers = extraHeaders(s), timeoutMs = int(s, "request_timeout_seconds", 600) * 1000, model = ctx.model;
-    if (wireOf(model, s) === "anthropic") return { base: "anthropic" as const, options: { apiKey, baseUrl: base, useApiKeyHeader: true, headers, timeoutMs }, costModelId: `${PROVIDER_ID}:${model}` };
+    const costModelId = costModelOf(model);
+    if (wireOf(model, s) === "anthropic") return { base: "anthropic" as const, options: { apiKey, baseUrl: base, useApiKeyHeader: true, headers, timeoutMs }, costModelId };
     const opts = { baseUrl: base, apiKey, model, headers, timeoutMs };
-    return { base: "http" as const, costModelId: `${PROVIDER_ID}:${model}`, request: (call: ModelCall) => buildRequest(call, opts), streamParser: () => ({ event: (data: any) => parseStreamEvent(data) }), parseResponse: (data: any) => parseResponse(data), onError(err: HttpErrorInfo) { const mapped = mapError(err, model); log.debug(`omniroute: ${err.status} on ${err.url} (${mapped.kind})`); throw new ValueError(mapped.message); } };
+    return { base: "http" as const, costModelId, request: (call: ModelCall) => buildRequest(call, opts), streamParser: () => { const state = newToolCallState(); return { event: (data: any) => parseStreamEvent(data, state) }; }, parseResponse: (data: any) => parseResponse(data), onError(err: HttpErrorInfo) { const mapped = mapError(err, model); log.debug(`omniroute: ${err.status} on ${err.url} (${mapped.kind})`); throw new HttpError(err.status, mapped.message, { body: err.body, headers: err.headers }); } };
   },
   async discoverModels(credentials?: CredStore) {
     const s = settings();
