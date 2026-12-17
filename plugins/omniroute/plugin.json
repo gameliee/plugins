@@ -10,7 +10,7 @@
     "dev.openagentd": {
       "api": 2,
       "permissions": {
-        "net": ["localhost", "127.0.0.1"]
+        "net": true
       },
       "contributes": {
         "settings": {

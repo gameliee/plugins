@@ -55,7 +55,7 @@ async function gateway({ path, method = "GET", json, timeout = 60_000, allowRefu
 function gatewayHost(): string { const base = baseUrlOf(ownStore()), m = /^[a-z]+:\/\/([^/:]+)/i.exec(base); return m ? m[1] : base; }
 function callError(e: unknown): string {
   const message = (e as Error)?.message ?? String(e);
-  return (e as any)?.permission === "net" ? `Error: this plugin may not reach ${gatewayHost()}. A remote OmniRoute needs its host added to permissions.net in plugins/omniroute/plugin.json; chat through the gateway works either way.` : `Error: ${message}`;
+  return (e as any)?.permission === "net" ? `Error: this plugin may not reach ${gatewayHost()}. Check that the gateway URL is reachable and that permissions.net in plugins/omniroute/plugin.json allows it.` : `Error: ${message}`;
 }
 async function fetchCatalog(s: Settings): Promise<ModelEntry[]> {
   const scope = scopeOf(s), query = catalogQuery(scope), body = await gateway({ path: `/v1/models${query ? `?${query}` : ""}` });
@@ -82,8 +82,8 @@ async function probeContexts(ids: string[], s: Settings): Promise<Record<string,
 const MODEL_REGISTRY_ALIASES = registryAliases(cachedModels());
 const wireOf = (model: string, s: Settings): Wire => wireFor(model, { mode: str(s, "wire", "auto"), overrides: parseOverrides(splitList(s.wire_overrides)), catalog: cachedModels() });
 const provider = {
-  id: PROVIDER_ID, label: "OmniRoute", description: "A local OmniRoute gateway: one endpoint in front of your providers, with its own routing, fallback and combos.", kind: "api_key" as const, docsUrl: "https://github.com/cheaper-inference/OmniRoute",
-  credentials: [{ name: BASE_URL_FIELD, label: "Gateway URL", secret: false, required: true, placeholder: DEFAULT_BASE_URL }, { name: API_KEY_FIELD, label: "API key", secret: true, required: true, placeholder: "An OmniRoute key, from its dashboard under API Keys" }],
+  id: PROVIDER_ID, label: "OmniRoute", description: "An OmniRoute gateway (local or remote): one endpoint in front of your providers, with its own routing, fallback and combos.", kind: "api_key" as const, docsUrl: "https://github.com/cheaper-inference/OmniRoute",
+  credentials: [{ name: BASE_URL_FIELD, label: "Gateway URL", secret: false, required: true, placeholder: "http://localhost:20128 or http://<host>:20128" }, { name: API_KEY_FIELD, label: "API key", secret: true, required: true, placeholder: "An OmniRoute key, from its dashboard under API Keys" }],
   modelRegistryAliases: MODEL_REGISTRY_ALIASES,
   isConfigured(credentials: any) { return !!credentials.get(BASE_URL_FIELD, "").trim() && !!credentials.get(API_KEY_FIELD, "").trim(); },
   build(ctx: any) {

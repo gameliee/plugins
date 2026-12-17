@@ -1,6 +1,6 @@
 # omniroute
 
-Makes a local [OmniRoute](https://github.com/cheaper-inference/OmniRoute) gateway a
+Makes an [OmniRoute](https://github.com/cheaper-inference/OmniRoute) gateway (local or remote) a
 provider in OpenAgentd. OmniRoute puts one OpenAI- and Anthropic-compatible endpoint in
 front of your providers, with its own routing, fallback and combos; this plugin puts its
 whole catalogue in the model picker, with the prices and context windows OmniRoute knows,
@@ -26,7 +26,7 @@ agentd plugin add omniroute
 
 Then under **Settings → Models → OmniRoute** fill in:
 
-- **Gateway URL** — `http://localhost:20128` by default. A trailing `/` or `/v1` is fine.
+- **Gateway URL** — `http://localhost:20128` by default, or a remote gateway such as `http://192.168.1.209:20128`. A trailing `/` or `/v1` is fine.
 - **API key** — made in the OmniRoute dashboard under **API Keys**.
 
 Press **Refresh** next to the model list to fetch the catalogue, and pick a model.
@@ -35,14 +35,12 @@ It needs an OmniRoute server you can reach (`npm install -g omniroute`, then `om
 
 ## Permissions
 
-`net: localhost, 127.0.0.1` — nothing else. No files, no commands, no environment, no
-workspace, and no access to any other provider's credentials.
+`net: true` — any host, so the plugin can reach whichever local or remote gateway URL you configure. No files, no commands, no environment, no workspace, and no access to any other provider's credentials.
 
 That permission covers only the plugin's **own** requests: listing models, searching,
-fetching pages and reading usage. The conversation itself is sent by OpenAgentd, not by the
-plugin, so a **remote** gateway (`omniroute connect <host>`, Docker on the LAN) chats
-perfectly well out of the box — only the five tools need its host added to
-`permissions.net` in `plugin.json`. The tools say so when they are blocked.
+fetching pages and reading usage. The conversation itself is sent by OpenAgentd. A remote
+gateway (`omniroute connect <host>`, Docker on the LAN, or a server elsewhere) works for both
+chat and the five tools.
 
 ## Two wire formats
 

@@ -4,7 +4,7 @@ describe("normalizeBaseUrl", () => {
   test.each([
     ["http://localhost:20128", "http://localhost:20128"], ["http://localhost:20128/", "http://localhost:20128"],
     ["http://localhost:20128/v1", "http://localhost:20128"], ["http://localhost:20128/v1/", "http://localhost:20128"],
-    ["  https://omni.example.com/v1  ", "https://omni.example.com"], ["https://omni.example.com/gateway", "https://omni.example.com/gateway"], ["", ""],
+    ["  https://omni.example.com/v1  ", "https://omni.example.com"], ["https://omni.example.com/gateway", "https://omni.example.com/gateway"], ["http://192.168.1.209:20128/v1/", "http://192.168.1.209:20128"], ["", ""],
   ])("%s → %s", (input, expected) => { expect(normalizeBaseUrl(input)).toBe(expected); });
   test("a missing value is empty, not a crash", () => { expect(normalizeBaseUrl(undefined)).toBe(""); expect(normalizeBaseUrl(null)).toBe(""); });
 });
