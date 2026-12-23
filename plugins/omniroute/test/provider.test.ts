@@ -217,23 +217,21 @@ describe('gateway paths', () => {
   })
 })
 
-describe('a gateway on another host', () => {
-  const needsLocal = /need a gateway on this machine.*http:\/\/localhost:20128/
-
-  test('every tool says it needs a local gateway and sends nothing', async () => {
-    saved.OMNIROUTE_BASE_URL = 'http://192.0.2.10:20128'
-    files['/tmp/omniroute-data/catalog.json'] = JSON.stringify({ fetched_at: Math.floor(Date.now() / 1000), prefix: 'alias', models: [{ id: 'auto', owned_by: 'combo', pricing: { input: 1, output: 2 } }] })
-    const p = await fresh('remote')
-    const args: Record<string, object> = { omniroute_search: { query: 'q' }, omniroute_fetch: { url: 'https://e.test' } }
-    for (const tool of p.default.tools) expect(await tool.run(args[tool.name] ?? {})).toMatch(needsLocal)
-    expect(calls).toHaveLength(0)
+describe('a remote gateway', () => {
+  test('lists models and usage from the saved address', async () => {
+    const remote = { get: (name: string, dflt = '') => ({ OMNIROUTE_BASE_URL: 'https://gateway.example.com/v1', OMNIROUTE_API_KEY: 'k' } as Record<string, string>)[name] ?? dflt }
+    replies = [{ body: { data: [{ id: 'cc/claude-sonnet', owned_by: 'claude' }] } }, { body: { allowed: true, personal: {}, providers: [] } }]
+    expect(await mod.default.provider.discoverModels(remote)).toEqual(['cc/claude-sonnet'])
+    await mod.default.provider.getUsage(remote)
+    expect(calls.map((c) => new URL(c.url).host)).toEqual(['gateway.example.com', 'gateway.example.com'])
   })
 
-  test('listing models and usage fail with the same message', async () => {
-    const remote = { get: (name: string, dflt = '') => ({ OMNIROUTE_BASE_URL: 'http://localhost.example.com', OMNIROUTE_API_KEY: 'k' } as Record<string, string>)[name] ?? dflt }
-    await expect(mod.default.provider.discoverModels(remote)).rejects.toThrow(needsLocal)
-    await expect(mod.default.provider.getUsage(remote)).rejects.toThrow(needsLocal)
-    expect(calls).toHaveLength(0)
+  test('a tool asks the remote gateway', async () => {
+    saved.OMNIROUTE_BASE_URL = 'http://192.0.2.10:20128'
+    replies = [{ body: { data: [{ id: 'cc/claude-sonnet', owned_by: 'claude' }] } }]
+    const p = await fresh('remote')
+    expect(await p.default.tools.find((tool: any) => tool.name === 'omniroute_models').run({ refresh: true })).toContain('cc/claude-sonnet')
+    expect(calls[0].url).toStartWith('http://192.0.2.10:20128/v1/models')
   })
 })
 
@@ -302,7 +300,7 @@ describe('catalog tools and refresh', () => {
   })
 })
 
-test('the manifest limits the tools to local hosts', async () => {
+test('the manifest lets the plugin reach the gateway wherever the user put it', async () => {
   const manifest = await Bun.file(`${import.meta.dir}/../plugin.json`).json()
-  expect(manifest.extensions['dev.openagentd'].permissions).toEqual({ net: ['localhost', '127.0.0.1'] })
+  expect(manifest.extensions['dev.openagentd'].permissions).toEqual({ net: true })
 })

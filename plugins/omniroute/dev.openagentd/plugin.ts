@@ -17,8 +17,6 @@ function apiKeyOf(store: CredStore): string {
   return key;
 }
 const ownStore = (): CredStore => credentialStore(PROVIDER_ID);
-// The hosts in plugin.json's permissions.net: the plugin's own fetch reaches no other.
-const LOCAL_GATEWAY = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i;
 function scopeOf(s: Settings): Scope {
   const kind = str(s, "catalog_kind", "chat"), minContext = int(s, "catalog_min_context", 0);
   return { allow: splitList(s.model_allow), deny: splitList(s.model_deny), kind: kind === "all" ? undefined : KINDS.includes(kind) ? kind : "chat", capabilities: splitList(s.catalog_capabilities).filter((c) => CAPABILITIES.includes(c)), minContext: minContext > 0 ? minContext : undefined, prefix: str(s, "catalog_prefix", "alias") };
@@ -44,13 +42,8 @@ function writeCache(cache: CachedCatalog): void {
 let catalogCache: CachedCatalog | null = readCache(), refreshing = false;
 const cachedModels = (): ModelEntry[] => catalogCache?.models ?? [];
 interface Call { path: string; method?: string; json?: unknown; timeout?: number; allowRefusal?: boolean; credentials?: CredStore; }
-function localGatewayOf(store: CredStore): string {
-  const base = baseUrlOf(store);
-  if (!LOCAL_GATEWAY.test(base)) throw new ValueError(`The OmniRoute tools and model list need a gateway on this machine. Set the Gateway URL to ${DEFAULT_BASE_URL} under Settings → Models → ${LABEL}.`);
-  return base;
-}
 async function gateway({ path, method = "GET", json, timeout = 60_000, allowRefusal = false, credentials }: Call): Promise<any> {
-  const store = credentials ?? ownStore(), base = localGatewayOf(store), key = apiKeyOf(store);
+  const store = credentials ?? ownStore(), base = baseUrlOf(store), key = apiKeyOf(store);
   const res = await fetch(`${base}${path}`, { method, headers: { Authorization: `Bearer ${key}`, Accept: "application/json" }, ...(json === undefined ? {} : { json }), timeout });
   const text = await res.text(); let body: any = null;
   try { body = text ? JSON.parse(text) : null; } catch { body = null; }
@@ -88,8 +81,8 @@ const MODEL_REGISTRY_ALIASES = registryAliases(cachedModels());
 const wireOf = (model: string, s: Settings): Wire => wireFor(model, { mode: str(s, "wire", "auto"), overrides: parseOverrides(splitList(s.wire_overrides)), catalog: cachedModels() });
 const costModelOf = (model: string): string => { const entry = cachedModels().find((m) => m.id === model); return (entry && registryTarget(entry)) || `${PROVIDER_ID}:${model}`; };
 const provider = {
-  id: PROVIDER_ID, label: LABEL, description: "An OmniRoute gateway running on this machine: one endpoint in front of your providers, with its own routing, fallback and combos.", kind: "api_key" as const, docsUrl: "https://github.com/cheaper-inference/OmniRoute",
-  credentials: [{ name: BASE_URL_FIELD, label: "Gateway URL", secret: false, required: true, placeholder: "http://localhost:20128 (a gateway on this machine)" }, { name: API_KEY_FIELD, label: "API key", secret: true, required: true, placeholder: "An OmniRoute key, from its dashboard under API Keys" }],
+  id: PROVIDER_ID, label: LABEL, description: "An OmniRoute gateway, remote or on this machine: one endpoint in front of your providers, with its own routing, fallback and combos.", kind: "api_key" as const, docsUrl: "https://github.com/cheaper-inference/OmniRoute",
+  credentials: [{ name: BASE_URL_FIELD, label: "Gateway URL", secret: false, required: true, placeholder: "https://gateway.example.com or http://localhost:20128" }, { name: API_KEY_FIELD, label: "API key", secret: true, required: true, placeholder: "An OmniRoute key, from its dashboard under API Keys" }],
   modelRegistryAliases: MODEL_REGISTRY_ALIASES,
   isConfigured(credentials: any) { return !!credentials.get(BASE_URL_FIELD, "").trim() && !!credentials.get(API_KEY_FIELD, "").trim(); },
   build(ctx: any) {
@@ -125,7 +118,6 @@ const omniroute_models = defineTool<{ q?: string; capability?: string[]; min_con
   async run(args) {
     const s = settings();
     try {
-      localGatewayOf(ownStore());
       let models = args.refresh || !cachedModels().length ? await refreshCatalog(s) : cachedModels();
       const q = (args.q ?? "").toLowerCase();
       if (q) models = models.filter((m) => m.id.toLowerCase().includes(q) || (m.name ?? "").toLowerCase().includes(q));
@@ -190,7 +182,6 @@ const omniroute_sync_registry = defineTool<{ only_unmapped?: boolean; probe_cont
   async run(args) {
     const s = settings();
     try {
-      localGatewayOf(ownStore());
       const all = cachedModels().length ? cachedModels() : await refreshCatalog(s), chosen = (args.only_unmapped ?? true) ? unmappedModels(all) : all, limited = chosen.slice(0, Math.min(Math.max(Math.floor(args.limit ?? 200), 1), 1000));
       if (!limited.length) return "Nothing to add: every model in the catalog already resolves to metadata OpenAgentd knows.";
       const contexts = args.probe_context ? await probeContexts(limited.map((m) => m.id), s) : {}, yaml = overlayYaml(overlayEntries(limited, contexts));

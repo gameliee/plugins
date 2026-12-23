@@ -1,7 +1,7 @@
 # OmniRoute (community)
 
-Makes an [OmniRoute](https://github.com/cheaper-inference/OmniRoute) gateway running on the same
-machine as OpenAgentd a provider. This is a community plugin, not one from the OmniRoute
+Makes an [OmniRoute](https://github.com/cheaper-inference/OmniRoute) gateway, on a remote server or on
+the same machine as OpenAgentd, a provider. This is a community plugin, not one from the OmniRoute
 project. OmniRoute puts one OpenAI- and Anthropic-compatible endpoint in front of your
 providers, with its own routing, fallback and combos; this plugin puts its whole catalogue in
 the model picker, with the prices and context windows OmniRoute knows, and adds the things the
@@ -27,19 +27,16 @@ agentd plugin add omniroute
 
 Then under **Settings → Models → OmniRoute (community)** fill in:
 
-- **Gateway URL** — `http://localhost:20128` by default. It must be `localhost` or `127.0.0.1`; any port, and a trailing `/` or `/v1`, are fine.
+- **Gateway URL** — your gateway's address, such as `https://gateway.example.com`; `http://localhost:20128` if left empty. A trailing `/` or `/v1` is fine. Use `https` for a remote gateway: over `http` the API key crosses the network unencrypted.
 - **API key** — made in the OmniRoute dashboard under **API Keys**.
 
 Press **Refresh** next to the model list to fetch the catalogue, and pick a model.
 
-It needs an OmniRoute server on the same machine (`npm install -g omniroute`, then `omniroute`).
+It needs an OmniRoute server that OpenAgentd can reach (`npm install -g omniroute`, then `omniroute`).
 
 ## Permissions
 
-`net: ["localhost", "127.0.0.1"]` — the plugin's own requests (the catalogue, search, page fetch, usage and the `omniroute_sync_registry` probes) can reach a gateway on this machine only. No files, no commands, no environment, no workspace, and no access to any other provider's credentials. The manifest parser rejects IPv6 literals, so `::1` is not listed.
-
-So the gateway must run on the same machine as OpenAgentd. With any other Gateway URL the model
-list and the tools say so instead of answering.
+`net: true` — the Gateway URL is whatever you enter after installing, so the manifest cannot name its host. The plugin's requests (the catalogue, search, page fetch, usage and the `omniroute_sync_registry` probes) go to that URL only, with your OmniRoute key. No files, no commands, no environment, no workspace, and no access to any other provider's credentials.
 
 ## Two wire formats
 
